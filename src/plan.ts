@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { problems } from "./check.ts";
 import { movedLines, type Generated } from "./kinds.ts";
+import { gapFinder, prepare } from "./langs.ts";
 import { buildStep, type Change, type Step, type Unit } from "./units.ts";
 
 export type Piece = { title: string; purpose: string; risk: string; reason: string; units: string[] };
@@ -79,11 +80,13 @@ export function buildSteps(c: Change, pieces: Piece[]): Step[] {
 
 /** Problems a step has that neither the original code nor the finished PR has. */
 export function newProblems(c: Change, steps: Step[]): string[][] {
-  const known = new Set([...problems(buildStep(c, new Set()).contents), ...problems(buildStep(c, new Set(c.units.map((u) => u.id))).contents)]);
-  return steps.map((s) => [...problems(s.contents)].filter((p) => !known.has(p)));
+  const ends = [new Set<string>(), new Set(c.units.map((u) => u.id))].map((ids) => buildStep(c, ids).contents), gaps = gapFinder(ends[0], ends[1]);
+  const find = (contents: Step["contents"]) => [...problems(contents), ...gaps(contents)], known = new Set(ends.flatMap(find));
+  return steps.map((s) => find(s.contents).filter((p) => !known.has(p)));
 }
 
 export async function makePlan(c: Change, title: string, ask: Ask, log: (s: string) => void, generated = new Map<string, Generated>(), tries = 3): Promise<Plan> {
+  await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
   const first = prompt(title, c.units, generated);
   if (first.length > 600_000) throw new Error("This PR is too large for one planning request.");
   let best: { pieces: Piece[]; bad: string[][] } | undefined, next = first, attempts = 0;

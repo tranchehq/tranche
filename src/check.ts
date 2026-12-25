@@ -4,6 +4,7 @@ import { posix } from "node:path";
 import ts from "typescript";
 import { codeOnly } from "./comments.ts";
 import { utf8 } from "./git.ts";
+import { labelOf, langOf, namesFor } from "./langs.ts";
 
 type Facts = { error?: string; names?: string[] | null; imports?: [number, string, string | null][]; undefined?: string[]; ast?: string };
 const JS = /\.(ts|tsx|js|jsx|mts|mjs)$/;
@@ -106,10 +107,13 @@ export function sameProgram(path: string, a: string | null, b: string | null): b
 }
 
 /** Says exactly how much was checked, so an unsupported language never gets a green tick. */
-export function basicCheckLines(paths: string[]): string[] {
-  const seen = paths.filter((p) => JS.test(p) || p.endsWith(".py")).length, rest = paths.length - seen;
+export function basicCheckLines(paths: string[], contents: Map<string, string | null> = new Map()): string[] {
+  const own = paths.filter((p) => JS.test(p) || p.endsWith(".py")).length, read = paths.filter(langOf), rest = paths.length - own - read.length;
+  const names = namesFor(contents), odd = read.filter((p) => names.get(p)?.error).length, files = (n: number) => `${n} ${[...new Set(read.map((p) => labelOf(langOf(p)!)))].join(", ")} file${n > 1 ? "s" : ""}`;
   return [
-    ...(seen ? [`- ✅ After every step, the ${seen} Python/JavaScript/TypeScript file${seen > 1 ? "s" : ""} in this PR parse, define the names they use, and only import names that exist.`] : []),
+    ...(own ? [`- ✅ After every step, the ${own} Python/JavaScript/TypeScript file${own > 1 ? "s" : ""} in this PR parse, define the names they use, and only import names that exist.`] : []),
+    ...(read.length ? [`- ✅ After every step, nothing was found in the ${files(read.length)} that uses a part of this PR before it's added or after it's removed. This reads names, not types, so it's not a full build.`] : []),
+    ...(odd ? [`- ⚪ ${odd} of those file${odd > 1 ? "s" : ""} couldn't be read completely, so problems there could be missed.`] : []),
     ...(rest ? [`- ⚪ ${rest} file${rest > 1 ? "s were" : " was"} not checked for working after each step (no support for that file type yet).`] : []),
   ];
 }

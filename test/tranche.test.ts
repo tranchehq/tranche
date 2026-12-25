@@ -131,8 +131,8 @@ test("CODEOWNERS: last match wins", () => {
 });
 
 test("unsupported languages never get a green tick", () => {
-  assert.doesNotMatch(basicCheckLines(["a.rs", "b.go"]).join(), /✅/);
-  assert.match(basicCheckLines(["a.py", "b.go"]).join(), /✅.*the 1 .*⚪ 1 file was/s);
+  assert.doesNotMatch(basicCheckLines(["a.kt", "b.swift"]).join(), /✅/);
+  assert.match(basicCheckLines(["a.py", "b.swift"]).join(), /✅.*the 1 .*⚪ 1 file was/s);
 });
 
 test("Rust and Go: comments are ignored, but strings, doc comments and directives are not", () => {

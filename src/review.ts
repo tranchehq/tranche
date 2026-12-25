@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { factsFor, resolve } from "./check.ts";
 import { git, utf8 } from "./git.ts";
+import { reliesOn } from "./langs.ts";
 import type { Piece } from "./plan.ts";
 import { lines, type Change, type Unit } from "./units.ts";
 
@@ -118,7 +119,8 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       const sub = path.endsWith(".py") && name ? resolve(path, level, mod ? `${mod}.${name}` : name, others) : undefined, hit = sub ?? resolve(path, level, mod, others);
       if (hit) used.add(hit);
     }
-    const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it imports ${code(used)}, which changed`] : [])];
+    for (const path of mine) for (const hit of reliesOn(path, others, contents)) used.add(hit);
+    const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${code(used)}, which changed`] : [])];
     return notes.length ? { state: "recheck", notes, fresh: [] } : { state: "approved", notes: by, fresh: [] };
   });
   const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));

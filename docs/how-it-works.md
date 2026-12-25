@@ -7,19 +7,31 @@ Claude suggests the split. Plain code checks it.
 1. Code breaks the PR into its smallest separate edits.
 2. Claude groups and orders them. It has no tools and only sees the diff.
 3. Code checks that every edit is used exactly once and that the final piece matches the original PR byte for byte.
-4. For Python, JavaScript and TypeScript, code also checks that each piece parses and doesn't use names before they exist. Pieces that fail are joined.
+4. In [the languages it can read](#languages), code also checks that no piece uses something before it's added or after it's removed. Pieces that fail are joined.
 5. If a piece is over 300 lines and can be divided, Claude gets one more try. The new split is kept only if it passes the same checks.
 
 ## After another push
 
 Once you've approved pieces, the next report keeps the same pieces and marks each one. This part doesn't use Claude:
 
-- **Still approved**: the edits, the lines around them, the rest of those files, and any files they import directly (Python, JavaScript and TypeScript only) are all unchanged.
+- **Still approved**: the edits, the lines around them, the rest of those files, and any files they directly rely on are all unchanged.
 - **Check again**: the edits are the same, but one of those files changed.
 - **Changed**: shows only what differs from the version you approved.
 - **Not reviewed yet**
 
 An approval covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split and keeps your approvals.
+
+## Languages
+
+Splitting, the byte-for-byte check and approvals work for any language. These checks need to read the code:
+
+| Language | Uses code before it's added or after it's removed | Follows links between files |
+| --- | --- | --- |
+| Python, JavaScript, TypeScript | ✅ Every name in the file | ✅ Imports |
+| Go, Rust, Java, C#, C/C++, PHP, Ruby | ✅ Names this PR adds or removes | ✅ Types, functions and imports named in the file |
+| Anything else, such as Kotlin and Swift | ❌ | ❌ |
+
+If part of a file can't be read, often because of C or C++ macros, the report says so. For a full check in any language, pass your build command with `--check`.
 
 ## Review levels
 
@@ -45,9 +57,9 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 
 ## Limits
 
-- Other languages aren't checked for working after each piece.
+- The checks read names, not types. They can miss a wrong argument or a missing interface method, so they don't replace a build.
 - A new file, or one unbroken edit, can't be divided between pieces.
 - Splits and review levels can vary between runs.
 - Approvals are saved in `~/.tranche/reviews/` on your computer. To share them with your team, [use Tranche on GitHub](github.md).
-- "Still approved" doesn't follow indirect links between files, or imports in other languages.
+- "Still approved" doesn't follow indirect links between files, or any links in languages it can't read.
 - Your own tests don't run unless you pass `--check`.
