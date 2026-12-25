@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { git, latin1, utf8 } from "./git.ts";
 import { basicCheckLines } from "./check.ts";
+import { generatedFiles, movedLines } from "./kinds.ts";
 import { askClaude, makePlan } from "./plan.ts";
 import { judge, owners, type Config, type Level } from "./risk.ts";
 import { readChange } from "./units.ts";
@@ -50,7 +51,8 @@ async function main() {
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
   const all = size(c.units);
   log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; planning`);
-  const plan = await makePlan(c, src.title, askClaude, log);
+  const generated = generatedFiles(c);
+  const plan = await makePlan(c, src.title, askClaude, log, generated);
 
   const headTree = git(c.repo, ["rev-parse", `${c.head}^{tree}`]).trim();
   if (plan.steps.at(-1)!.tree !== headTree) throw new Error("The pieces do not add up to the original PR, so nothing was created.");
@@ -64,7 +66,9 @@ async function main() {
   let parent = c.base;
   const rows = plan.pieces.map((p, i) => {
     const us = c.units.filter((u) => p.units.includes(u.id)), paths = [...new Set(us.map((u) => u.path))];
-    const verdict = judge(i ? plan.steps[i - 1] : empty, plan.steps[i], p, (x) => us.filter((u) => u.path === x).reduce((a, u) => a + u.removed, 0), cfg);
+    const verdict = judge(i ? plan.steps[i - 1] : empty, plan.steps[i], p, { units: us, generated, cfg });
+    const gen = size(us.filter((u) => generated.has(u.path))), written = size(us.filter((u) => !generated.has(u.path)));
+    const moved = movedLines(us.filter((u) => !generated.has(u.path))).lines;
     parent = git(c.repo, ["commit-tree", plan.steps[i].tree, "-p", parent], latin1(`${p.title}\n\n${p.purpose}\n`)).trim();
     const branch = `tranche/${src.label}/${i + 1}`;
     git(c.repo, ["update-ref", `refs/heads/${branch}`, parent]);
@@ -77,13 +81,13 @@ async function main() {
       try { check = spawnSync(v.check, { cwd: dir, shell: true, stdio: "ignore", timeout: 900_000 }).status === 0 ? "passed" : "FAILED"; }
       finally { git(c.repo, ["worktree", "remove", "--force", dir]); }
     }
-    return { ...p, ...verdict, ...size(us), paths, branch, commit: parent, check, owners: [...tally].sort((a, b) => b[1] - a[1]).map(([o]) => o) };
+    return { ...p, ...verdict, ...size(us), generated: gen.add + gen.del, moved, toReview: written.add + written.del - 2 * moved, paths, branch, commit: parent, check, owners: [...tally].sort((a, b) => b[1] - a[1]).map(([o]) => o) };
   });
 
   const md = [
     `# ${src.title}`, "", `${positionals[0] ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...rows.flatMap((r, i) => [
-      `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · +${r.add} -${r.del} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""} · ${r.owners.length ? r.owners.join(", ") : "no listed owner"}${r.check ? ` · check ${r.check}` : ""}`, "",
+      `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · **${r.toReview} lines to review**${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""} · ${r.owners.length ? r.owners.join(", ") : "no listed owner"}${r.check ? ` · check ${r.check}` : ""}`, "",
       r.purpose, "", `**Review:** ${r.why}`, "", ...r.paths.map((p) => `- \`${p}\``), "", `Branch: \`${r.branch}\``, "",
     ]),
     "## Checks", "",

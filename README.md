@@ -27,7 +27,14 @@ To mark more paths as sensitive, add a `tranche.json` where you run it: `{ "care
 3. Code checks that every edit is used exactly once and that the final piece matches the original PR byte for byte.
 4. For Python, JavaScript and TypeScript, code also checks that each piece parses and doesn't use names before they exist. Pieces that fail are joined.
 
-A piece is only marked "Cleared" when code proves that nothing but comments, formatting or docs changed. Claude can't clear anything.
+Review levels:
+
+- **Cleared**: code proves that nothing but comments, formatting or docs changed. Works for Python, JavaScript, TypeScript, Rust and Go. Claude can't clear anything. This is rare in real PRs.
+- **Quick look**: only new tests, only generated files, only doc comments, or code moved without edits.
+- **Normal review**
+- **Careful review**: a sensitive path, a workflow that can publish or use secrets, or a high risk according to Claude.
+
+Lockfiles, snapshots and generated files aren't counted as lines to review. Moved lines aren't either, but only if they're exact copies.
 
 ## Limits
 

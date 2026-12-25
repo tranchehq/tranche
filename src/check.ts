@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import ts from "typescript";
+import { codeOnly } from "./comments.ts";
 import { utf8 } from "./git.ts";
 
 type Facts = { error?: string; names?: string[] | null; imports?: [number, string, string | null][]; undefined?: string[]; ast?: string };
@@ -98,6 +99,8 @@ export function problems(contents: Map<string, string | null>): Set<string> {
 export function sameProgram(path: string, a: string | null, b: string | null): boolean {
   if (a === null || b === null) return false;
   if (a === b) return true;
+  const plain = codeOnly(path, a);
+  if (plain !== null) return plain === codeOnly(path, b);
   const x = factsFor(new Map([[path, a]])).get(path)?.ast, y = factsFor(new Map([[path, b]])).get(path)?.ast;
   return !!x && x === y;
 }
@@ -109,4 +112,11 @@ export function basicCheckLines(paths: string[]): string[] {
     ...(seen ? [`- ✅ After every step, the ${seen} Python/JavaScript/TypeScript file${seen > 1 ? "s" : ""} in this PR parse, define the names they use, and only import names that exist.`] : []),
     ...(rest ? [`- ⚪ ${rest} file${rest > 1 ? "s were" : " was"} not checked for working after each step (no support for that file type yet).`] : []),
   ];
+}
+
+/** Same code, though documentation comments may differ. */
+export function sameButDocs(path: string, a: string | null, b: string | null): boolean {
+  if (sameProgram(path, a, b)) return true;
+  const plain = a === null || b === null ? null : codeOnly(path, a, true);
+  return plain !== null && plain === codeOnly(path, b!, true);
 }
