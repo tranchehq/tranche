@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { main as actionMain, planComment } from "./action.ts";
 import { git } from "./git.ts";
 import { spent } from "./plan.ts";
 import { analyze, fetchPr, parsePr } from "./report.ts";
@@ -14,12 +15,13 @@ import { DATA, need } from "./setup.ts";
 const USAGE = `tranche <github PR link>
 tranche --repo <path> --base <ref> --head <branch>
 tranche approve <github PR link> <piece numbers>
+tranche share <github PR link>   comment the split on the PR, so your team can approve it there
 tranche approve --repo <path> --head <branch> <piece numbers>
 
   --version
   --replan              ask Claude for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
-Nothing is ever pushed or posted.`;
+Only share posts anything to GitHub.`;
 const log = (s: string) => console.error("  " + s);
 /** Approvals live here, on this machine only. */
 const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g, "_") + ".json");
@@ -39,7 +41,16 @@ async function main() {
     save(file, approve(saved, numbers, by, new Date().toISOString()));
     return console.log(`Approved ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
-  if (positionals[0] === "github-action") return (await import("./action.ts")).main();
+  if (positionals[0] === "share") {
+    const [, owner, name, num] = parsePr(positionals[1] ?? ""), saved = load(reviewFile(prKey(positionals[1])));
+    if (!saved) throw new Error(`Split it first: tranche ${positionals[1]}`);
+    need(["gh"]);
+    const gh = (args: string[], input?: string) => execFileSync("gh", ["api", ...args], { input, stdio: ["pipe", "pipe", "pipe"] }).toString().trim();
+    try { gh([`repos/${owner}/${name}/contents/.github/workflows/tranche.yml`, "--jq", ".sha"]); }
+    catch { throw new Error(`${owner}/${name} isn't set up for Tranche yet, so nothing was posted. See https://github.com/tranchehq/tranche/blob/main/docs/github.md`); }
+    return console.log(`Shared: ${gh([`repos/${owner}/${name}/issues/${num}/comments`, "--input", "-", "--jq", ".html_url"], JSON.stringify({ body: planComment(saved) }))}`);
+  }
+  if (positionals[0] === "github-action") return actionMain();
   if (positionals[0]) parsePr(positionals[0]);
   need(positionals[0] ? ["git", "gh"] : ["git"]);
   const t0 = Date.now();

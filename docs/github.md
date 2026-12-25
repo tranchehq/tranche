@@ -1,19 +1,19 @@
-# Use Tranche on GitHub
+# Use Tranche with your team
 
-Tranche comments a review plan on big pull requests, and your team approves pieces by replying.
+One person splits the PR on their computer. The rest happens on the pull request: teammates approve pieces by commenting, and Tranche updates the plan after every push.
+
+GitHub never needs a Claude login or API key. Claude is only used for the first split, through the Claude Code login of whoever makes it.
 
 ## Set it up
 
-1. Create a key in the [Claude Console](https://platform.claude.com) and set a spending limit there.
-2. In your repository, go to **Settings → Secrets and variables → Actions** and add it as `ANTHROPIC_API_KEY`.
-3. Add this file as `.github/workflows/tranche.yml`:
+Add this file as `.github/workflows/tranche.yml` on your default branch:
 
 ```yaml
 name: Tranche
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [synchronize, reopened]
   issue_comment:
     types: [created]
 
@@ -30,23 +30,25 @@ jobs:
       group: tranche-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
       - uses: tranchehq/tranche@main
-        with:
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-It starts working on comments once that file is on your default branch.
+## Use it
 
-## Commands
+```sh
+tranche https://github.com/owner/repo/pull/123        # split it and read the plan
+tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
+```
 
-| Comment | What it does |
+| Comment on the PR | What it does |
 | --- | --- |
 | `/tranche approve 1 3` | Approves pieces 1 and 3 |
-| `/tranche` | Makes or refreshes the plan, even on a small or draft PR |
-| `/tranche replan` | Asks Claude for a new split and keeps the approvals |
+| `/tranche` | Refreshes the plan |
+
+For a new split, run `tranche --replan` with the link, then `tranche share` again. Approvals of unchanged edits are kept.
 
 ## What counts as an approval
 
-- Only people with write access can approve, and nobody can approve their own PR.
+- Only people with write access can share a plan or approve, and nobody can approve their own PR.
 - An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
 - Edited comments don't count.
 - It doesn't replace GitHub's own approval, and it doesn't block merging.
@@ -54,20 +56,9 @@ It starts working on comments once that file is on your default branch.
 ## Safety
 
 - Tranche reads the PR's changes but never runs its code.
-- The changes are sent to Claude with your API key. Claude has no tools during the split.
 - It needs permission to read code and to comment on pull requests, and nothing else.
-- PRs from forks can't use your key. Someone with write access can comment `/tranche` to run it on one.
+- The plan's wording comes from whoever shared it, and the plan shows their name. Tranche checks the edits itself, so a plan can't hide any.
 - Approvals are stored inside Tranche's comment. Anyone who can edit that comment could change them.
-
-## Cost
-
-Claude is used once per PR, and again only for `/tranche replan`. Pushes and approvals don't use it. Two test PRs of about 600 lines cost $0.12 and $0.16 each. Bigger PRs cost more.
-
-## Options
-
-| Option | Default | |
-| --- | --- | --- |
-| `min-lines` | `300` | Ignore PRs with fewer changed lines |
-| `model` | `sonnet` | Claude model to use |
+- PRs from forks don't update by themselves after a push. Comment `/tranche` to refresh them.
 
 `tranche.json` is read from the branch the PR merges into, so a PR can't change its own rules.

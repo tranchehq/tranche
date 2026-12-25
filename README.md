@@ -28,13 +28,17 @@ Tranche is an early prototype. Use it [on GitHub with your team](#use-it-with-yo
 
 ## Use it with your team
 
-Add Tranche to a repository and it comments a review plan on every big pull request. Teammates approve pieces by replying `/tranche approve 1 3`, and everyone sees what's left.
+Split a PR on your computer, then put the plan on GitHub:
 
-It runs as a GitHub Action with your own Claude API key, so there's no server or new account. [Set it up](docs/github.md).
+```sh
+tranche share https://github.com/owner/repo/pull/123
+```
+
+Teammates approve pieces by commenting `/tranche approve 1 3`, and Tranche updates the plan after every push. There's no server, API key or new account. [Set it up](docs/github.md).
 
 ## Get started
 
-On your own computer, nothing is posted to GitHub.
+Nothing is posted to GitHub unless you run `tranche share`.
 
 
 You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.

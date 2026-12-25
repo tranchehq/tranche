@@ -1,16 +1,6 @@
 name: Tranche
 description: Review big pull requests piece by piece, then re-review only what changed
 branding: { icon: aperture, color: gray-dark }
-inputs:
-  anthropic-api-key:
-    description: Claude API key, from a repository secret
-    required: true
-  min-lines:
-    description: Only comment on pull requests with at least this many changed lines
-    default: "300"
-  model:
-    description: Claude model to use
-    default: sonnet
 runs:
   using: composite
   steps:
@@ -19,16 +9,10 @@ runs:
         node-version: 24
     - name: Install Tranche
       shell: bash
-      run: |
-        npm ci --omit=dev --ignore-scripts --silent --prefix "$GITHUB_ACTION_PATH"
-        npm install -g --silent --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@2.1.358
-        echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
+      run: npm ci --omit=dev --ignore-scripts --silent --prefix "$GITHUB_ACTION_PATH"
     - name: Review plan
       shell: bash
       run: gh auth setup-git && node "$GITHUB_ACTION_PATH/bin/tranche.js" github-action
       env:
         GH_TOKEN: ${{ github.token }}
-        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
-        TRANCHE_MODEL: ${{ inputs.model }}
-        TRANCHE_MIN_LINES: ${{ inputs.min-lines }}
         TRANCHE_HOME: ${{ runner.temp }}/tranche
