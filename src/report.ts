@@ -44,7 +44,7 @@ export function reviewSummary({ pieces, gone }: ReturnType<typeof statuses>): st
   const n = (s: string) => pieces.filter((p) => p.state === s).length, read = pieces.reduce((a, p) => a + unread(p), 0);
   const asked = pieces.filter((p) => p.state === "changed" && p.asked).length;
   return [
-    `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} line${read === 1 ? "" : "s"} to read${asked ? `, ${asked} after a request to verify` : ""}) · 🔴 ${n("waiting")} waiting for changes · ⚪ ${n("unreviewed")} not reviewed**`, "",
+    `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} line${read === 1 ? "" : "s"} to read${asked ? `; ${asked} piece${asked === 1 ? "" : "s"} you sent back` : ""}) · 🔴 ${n("waiting")} waiting for changes · ⚪ ${n("unreviewed")} not reviewed**`, "",
     ...(gone.length ? [`⚠️ Edits you approved are no longer in the PR: ${gone.map((p) => `\`${utf8(p)}\``).join(", ")}`, ""] : []),
   ];
 }

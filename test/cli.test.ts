@@ -22,7 +22,7 @@ let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.lo
   tranche("approve", ...at, "1"); assert.match(tranche("changes", ...at, "2", "--note", "wrong number").all, /Asked for changes in 2/);
   save({ "b.txt": "b3\n" }, "Fix review comments");
 
-  const second = report(); assert.match(second.stdout, /^# Add the thing/, "the title stays"); assert.match(second.stdout, /1 still approved.*1 changed \(2 lines to read, 1 after a request to verify\)/); assert.match(second.stdout, /> wrong number[\s\S]*-b2\n\+b3/);
+  const second = report(); assert.match(second.stdout, /^# Add the thing/, "the title stays"); assert.match(second.stdout, /1 still approved.*1 changed \(2 lines to read; 1 piece you sent back\)/); assert.match(second.stdout, /> wrong number[\s\S]*-b2\n\+b3/);
   assert.match(second.stdout, /check whether it still applies:_ old warning 2/); assert.doesNotMatch(second.stdout, /\*\*Review:\*\* old warning 2/); assert.match(second.all, /tranche approve .* 2/);
   assert.equal(git("branch", "--list", "tranche/*").stdout.trim().split("\n").length, 2, "branches of the first version are gone");
   tranche("approve", ...at, "2"); const done = report(); assert.match(done.stdout, /2 still approved/); assert.doesNotMatch(done.all, /tranche approve/);
