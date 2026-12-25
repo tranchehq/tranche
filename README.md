@@ -84,7 +84,8 @@ tranche https://github.com/owner/repo/pull/123
 ## Good to know
 
 - On your own computer, approvals are only visible to you. On GitHub, your whole team sees them.
-- Tranche follows imports only in Python, JavaScript and TypeScript, one level deep.
+- It can split code in any language. Checking that pieces work in order covers Python, JavaScript, TypeScript, Go, Rust, Java, C#, C/C++, PHP and Ruby. [What each check covers](docs/how-it-works.md#languages).
+- It follows direct links between files, not indirect ones.
 - It doesn't run the project's tests unless you ask it to.
 - Some pieces are still big, usually because of one large test file.
 

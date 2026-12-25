@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { basicCheckLines } from "./check.ts";
 import { git, latin1, utf8 } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
+import { prepare } from "./langs.ts";
 import { askClaude, makePlan, settle, type Ask } from "./plan.ts";
 import { describe, regroup, statuses, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
@@ -55,6 +56,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   const all = size(c.units), generated = generatedFiles(c), approvals = before?.approvals ?? [];
   log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; planning`);
   need([...(reuse || ask !== askClaude ? [] : ["claude" as const]), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
+  await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
   const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask, log, generated);
 
   const headTree = git(c.repo, ["rev-parse", `${c.head}^{tree}`]).trim();
@@ -96,7 +98,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,
-    ...basicCheckLines(c.files.map((f) => f.path)),
+    ...basicCheckLines(c.files.map((f) => f.path), plan.steps.at(-1)!.contents),
     check_ ? `- ${rows.every((r) => r.check === "passed") ? "✅" : "❌"} \`${check_}\` on every step.` : "- ⚪ The project's own tests were not run.",
     ...(plan.merged ? [`- ⚠️ ${plan.merged} pair${plan.merged > 1 ? "s" : ""} of pieces could not stand alone and were joined.`] : []), "",
   ].join("\n");
