@@ -12,7 +12,7 @@ def km_to_miles(value: float) -> float:
     """Convert km to miles."""
     if not isinstance(value, (int, float)):
         raise TypeError("value must be a number")
-    result = value * 0.621371
+    result = value * 0.6213712
     return round(result, 6)
 
 
