@@ -112,8 +112,12 @@ export async function makePlan(c: Change, title: string, ask: Ask, log: (s: stri
       }
     } catch (e) { log(`kept the first split: ${(e as Error).message}`); }
   }
-  // Whatever still breaks gets folded into the piece that fixes it.
-  let { pieces, bad } = best, merged = 0;
+  return settle(c, best.pieces, attempts, best.bad);
+}
+
+/** Folds whatever still breaks into the piece that fixes it. */
+export function settle(c: Change, pieces: Piece[], attempts: number, bad = newProblems(c, buildSteps(c, pieces))): Plan {
+  let merged = 0;
   for (let i = bad.findIndex((b) => b.length); i >= 0 && i < pieces.length - 1; i = bad.findIndex((b) => b.length)) {
     const [a, b] = [pieces[i], pieces[i + 1]], rank = ["low", "medium", "high"];
     const risk = rank[Math.max(rank.indexOf(a.risk), rank.indexOf(b.risk))];
