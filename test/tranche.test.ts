@@ -1,23 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmSync, writeFileSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { git } from "../src/git.ts";
-import { buildStep, readChange } from "../src/units.ts";
+import { buildStep } from "../src/units.ts";
 import { coverage, makePlan, newProblems, buildSteps, type Piece } from "../src/plan.ts";
 import { basicCheckLines, sameButDocs, sameProgram } from "../src/check.ts";
 import { generatedFiles, movedLines } from "../src/kinds.ts";
 import { judge, owners } from "../src/risk.ts";
+import { change, verdict } from "./helper.ts";
 
-type Files = Record<string, string | Buffer | null>;
-function change(before: Files, after: Files, tweak = (_: string) => {}) {
-  const dir = mkdtempSync(join(tmpdir(), "tranche-test-"));
-  git(dir, ["init", "-q"]);
-  const save = (fs: Files) => { for (const [p, s] of Object.entries(fs)) s === null ? rmSync(join(dir, p)) : writeFileSync(join(dir, p), s); git(dir, ["add", "-A"]); git(dir, ["commit", "-qm", "x", "--allow-empty"]); return git(dir, ["rev-parse", "HEAD"]).trim(); };
-  const base = save(before); tweak(dir); const head = save(after);
-  return readChange(dir, base, head);
-}
 const tree = (c: ReturnType<typeof change>) => git(c.repo, ["rev-parse", `${c.head}^{tree}`]).trim();
 const piece = (units: string[], title = "p"): Piece => ({ title, purpose: "", risk: "low", reason: "", units });
 const L = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}\n`);
@@ -85,11 +77,6 @@ test("only proof clears a piece; the AI cannot", () => {
   assert.equal(level("a.snap", "1\n", "2\n", "high"), "careful");
   assert.equal(level("yarn.lock", "1\n", "2\n"), "normal");
 });
-
-function verdict(before: Files, after: Files, risk = "low") {
-  const c = change(before, after);
-  return judge(buildStep(c, new Set()), buildStep(c, new Set(c.units.map((u) => u.id))), { risk, reason: "" }, { units: c.units, generated: generatedFiles(c) });
-}
 
 test("a workflow is sensitive for what it changes, not where it lives", () => {
   const units = (text: string) => [{ id: "u1", path: ".github/workflows/a.yml", kind: "edit", added: 1, removed: 1, text, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 } as const];
