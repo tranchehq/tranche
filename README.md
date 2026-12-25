@@ -4,6 +4,8 @@ Turns one oversized pull request into an ordered review plan: smaller pieces, wh
 
 Early prototype. It reads from GitHub and works locally; it never pushes or comments.
 
+**See what it makes:** [a Cloudflare PR in 5 pieces](examples/workers-sdk-17742.md), or [all examples](examples/README.md).
+
 ## Use
 
 Needs Node 22.18+, Git, Python 3, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), both signed in.
