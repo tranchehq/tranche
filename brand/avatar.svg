@@ -1,12 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="500" height="500">
   <title>Tranche</title>
-  <defs>
-    <clipPath id="t"><path d="M95 105H405V195H298V405H202V195H95Z"/></clipPath>
-  </defs>
-  <rect width="500" height="500" fill="#000000"/>
-  <g clip-path="url(#t)">
-    <path d="M0 0H500V183L0 283Z" fill="#ffffff"/>
-    <path d="M0 301L500 201V269L0 369Z" fill="#ffffff"/>
-    <path d="M0 387L500 287V500H0Z" fill="#ffffff"/>
-  </g>
+  <rect width="500" height="500"/>
+  <path d="M95 100H405A105 105 0 0 1 300 205V400A105 105 0 0 1 195 295V205A105 105 0 0 1 95 100Z" fill="#fff"/>
 </svg>
