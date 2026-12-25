@@ -1,0 +1,43 @@
+# Tranche
+
+Turns one oversized pull request into an ordered review plan: smaller pieces, what to check in each, and proof that nothing was lost.
+
+Early prototype. It reads from GitHub and works locally; it never pushes or comments.
+
+## Use
+
+Needs Node 22.18+, Git, Python 3, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), both signed in.
+
+```sh
+npm install
+node src/cli.ts https://github.com/owner/repo/pull/123
+node src/cli.ts --repo ../my-repo --base main --head my-branch
+```
+
+Reports are saved in `reports/`. Each piece also becomes a local branch.
+
+`--check "npm test"` runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust.
+
+To mark more paths as sensitive, add a `tranche.json` where you run it: `{ "careful": ["^src/ledger/"] }`
+
+## How it works
+
+1. Code breaks the PR into its smallest separate edits.
+2. Claude groups and orders them. It has no tools and only sees the diff.
+3. Code checks that every edit is used exactly once and that the final piece matches the original PR byte for byte.
+4. For Python, JavaScript and TypeScript, code also checks that each piece parses and doesn't use names before they exist. Pieces that fail are joined.
+
+A piece is only marked "Cleared" when code proves that nothing but comments, formatting or docs changed. Claude can't clear anything.
+
+## Limits
+
+- Other languages aren't checked for working after each piece.
+- A new file can't be divided between pieces.
+- Your own tests don't run unless you pass `--check`.
+
+## Develop
+
+```sh
+npm test
+npm run typecheck
+```

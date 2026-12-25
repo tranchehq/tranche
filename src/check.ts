@@ -1,0 +1,112 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { posix } from "node:path";
+import ts from "typescript";
+import { utf8 } from "./git.ts";
+
+type Facts = { error?: string; names?: string[] | null; imports?: [number, string, string | null][]; undefined?: string[]; ast?: string };
+const JS = /\.(ts|tsx|js|jsx|mts|mjs)$/;
+const cache = new Map<string, Facts>();
+
+function jsFacts(path: string, src: string): Facts {
+  const opts: ts.CompilerOptions = { noResolve: true, noLib: true, allowJs: true, checkJs: true, jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest, module: ts.ModuleKind.ESNext, types: [] };
+  const name = "/x" + posix.extname(path), sf = ts.createSourceFile(name, src, ts.ScriptTarget.Latest, true);
+  const host: ts.CompilerHost = {
+    getSourceFile: (f) => (f === name ? sf : undefined), getDefaultLibFileName: () => "", writeFile() {}, getCurrentDirectory: () => "/",
+    getCanonicalFileName: (f) => f, useCaseSensitiveFileNames: () => true, getNewLine: () => "\n", fileExists: (f) => f === name, readFile: () => undefined,
+  };
+  const prog = ts.createProgram([name], opts, host), syntax = prog.getSyntacticDiagnostics(sf);
+  if (syntax.length) return { error: ts.flattenDiagnosticMessageText(syntax[0].messageText, " ") };
+  const undef = prog.getSemanticDiagnostics(sf).filter((d) => [2304, 2552, 2503, 18004].includes(d.code)).map((d) => src.slice(d.start!, d.start! + d.length!));
+  const names = new Set<string>(), imports: [number, string, string | null][] = [];
+  let open = false;
+  const bind = (n: ts.BindingName): void => { if (ts.isIdentifier(n)) names.add(n.text); else for (const e of n.elements) if (ts.isBindingElement(e)) bind(e.name); };
+  for (const s of sf.statements) {
+    if (ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier)) {
+      const m = s.moduleSpecifier.text, c = s.importClause, b = c?.namedBindings;
+      imports.push([0, m, c?.name ? "default" : null]);
+      if (b && ts.isNamedImports(b)) for (const e of b.elements) imports.push([0, m, (e.propertyName ?? e.name).text]);
+    } else if (ts.isExportDeclaration(s)) {
+      const m = s.moduleSpecifier && ts.isStringLiteral(s.moduleSpecifier) ? s.moduleSpecifier.text : null;
+      if (!s.exportClause) open = true;
+      else if (ts.isNamedExports(s.exportClause)) for (const e of s.exportClause.elements) { names.add(e.name.text); if (m) imports.push([0, m, (e.propertyName ?? e.name).text]); }
+      else names.add(s.exportClause.name.text);
+    } else if (ts.isExportAssignment(s)) names.add("default");
+    else if (ts.canHaveModifiers(s) && ts.getModifiers(s)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (ts.getModifiers(s)!.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
+      else if (ts.isVariableStatement(s)) s.declarationList.declarations.forEach((d) => bind(d.name));
+      else if ("name" in s && s.name) names.add((s.name as ts.Identifier).text);
+    }
+  }
+  // Token stream without comments or whitespace. JSX text is a token, so visible copy still counts.
+  const toks: string[] = [];
+  const walk = (n: ts.Node): void => { const k = n.getChildren(sf); if (k.length) k.forEach(walk); else toks.push(`${n.kind}:${n.getText(sf)}`); };
+  walk(sf);
+  return { names: open ? null : [...names], imports, undefined: undef, ast: createHash("sha256").update(toks.join("\0")).digest("hex") };
+}
+
+export function factsFor(contents: Map<string, string | null>): Map<string, Facts> {
+  const out = new Map<string, Facts>(), py: Record<string, string> = {};
+  const key = (p: string, s: string) => p + "\0" + createHash("sha256").update(s).digest("hex");
+  for (const [p, s] of contents) {
+    if (s === null || !(JS.test(p) || p.endsWith(".py"))) continue;
+    const hit = cache.get(key(p, s));
+    if (hit) out.set(p, hit);
+    else if (p.endsWith(".py")) py[p] = utf8(s);
+    else { const f = jsFacts(p, utf8(s)); cache.set(key(p, s), f); out.set(p, f); }
+  }
+  if (Object.keys(py).length) {
+    const r: Record<string, Facts> = JSON.parse(execFileSync("python3", ["-I", posix.join(import.meta.dirname, "pyfacts.py")], { input: JSON.stringify(py), maxBuffer: 1 << 28 }).toString());
+    for (const [p, f] of Object.entries(r)) { cache.set(key(p, contents.get(p)!), f); out.set(p, f); }
+  }
+  return out;
+}
+
+const stem = (p: string) => p.replace(/\.(d\.ts|[a-z]+)$/, "").replace(/\/(index|__init__)$/, "");
+
+/** Which touched file an import points at. Untouched files can't break, so they are ignored. */
+function resolve(from: string, level: number, mod: string, touched: string[]): string | undefined {
+  if (from.endsWith(".py")) {
+    const rel = mod.replaceAll(".", "/");
+    if (level) { let d = posix.dirname(from); for (let i = 1; i < level; i++) d = posix.dirname(d); const t = posix.join(d, rel); return touched.find((p) => p.endsWith(".py") && stem(p) === t); }
+    return touched.find((p) => p.endsWith(".py") && (stem(p) === rel || stem(p).endsWith("/" + rel)));
+  }
+  const clean = mod.replace(JS, "");
+  if (mod.startsWith(".")) { const t = posix.join(posix.dirname(from), clean); return touched.find((p) => JS.test(p) && stem(p) === stem(t + ".ts")); }
+  const rest = clean.split("/").slice(1).join("/");
+  return rest ? touched.find((p) => JS.test(p) && stem(p).endsWith("/" + rest)) : undefined;
+}
+
+export function problems(contents: Map<string, string | null>): Set<string> {
+  const facts = factsFor(contents), touched = [...contents.keys()], out = new Set<string>();
+  for (const [p, f] of facts) {
+    if (f.error) { out.add(`${p}: does not parse`); continue; }
+    for (const n of f.undefined ?? []) out.add(`${p}: uses undefined name \`${n}\``);
+    for (const [level, mod, name] of f.imports ?? []) {
+      const sub = p.endsWith(".py") && name ? resolve(p, level, mod ? `${mod}.${name}` : name, touched) : undefined;
+      if (sub) { if (contents.get(sub) === null) out.add(`${p}: imports ${sub}, which does not exist yet`); continue; }
+      const t = resolve(p, level, mod, touched);
+      if (!t || t === p) continue;
+      if (contents.get(t) === null) out.add(`${p}: imports ${t}, which does not exist yet`);
+      else { const names = facts.get(t)?.names; if (name && names && !names.includes(name)) out.add(`${p}: imports \`${name}\` from ${t}, which does not define it yet`); }
+    }
+  }
+  return out;
+}
+
+/** True only when both versions parse to the same program (comments and formatting aside). */
+export function sameProgram(path: string, a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return false;
+  if (a === b) return true;
+  const x = factsFor(new Map([[path, a]])).get(path)?.ast, y = factsFor(new Map([[path, b]])).get(path)?.ast;
+  return !!x && x === y;
+}
+
+/** Says exactly how much was checked, so an unsupported language never gets a green tick. */
+export function basicCheckLines(paths: string[]): string[] {
+  const seen = paths.filter((p) => JS.test(p) || p.endsWith(".py")).length, rest = paths.length - seen;
+  return [
+    ...(seen ? [`- ✅ After every step, the ${seen} Python/JavaScript/TypeScript file${seen > 1 ? "s" : ""} in this PR parse, define the names they use, and only import names that exist.`] : []),
+    ...(rest ? [`- ⚪ ${rest} file${rest > 1 ? "s were" : " was"} not checked for working after each step (no support for that file type yet).`] : []),
+  ];
+}
