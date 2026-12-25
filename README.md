@@ -28,6 +28,7 @@ To mark more paths as sensitive, add a `tranche.json` where you run it: `{ "care
 2. Claude groups and orders them. It has no tools and only sees the diff.
 3. Code checks that every edit is used exactly once and that the final piece matches the original PR byte for byte.
 4. For Python, JavaScript and TypeScript, code also checks that each piece parses and doesn't use names before they exist. Pieces that fail are joined.
+5. If a piece is over 300 lines and can be divided, Claude gets one more try. The new split is kept only if it passes the same checks.
 
 Review levels:
 
@@ -41,7 +42,8 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 ## Limits
 
 - Other languages aren't checked for working after each piece.
-- A new file can't be divided between pieces.
+- A new file, or one unbroken edit, can't be divided between pieces.
+- Splits and review levels can vary between runs.
 - Your own tests don't run unless you pass `--check`.
 
 ## Develop

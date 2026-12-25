@@ -61,6 +61,16 @@ test("a stubborn bad plan is joined into pieces that stand alone; an incomplete 
   await assert.rejects(makePlan(c, "t", async () => [piece(["u1"])], () => {}), /exactly once/);
 });
 
+test("a piece that is too big gets one more try, kept only if it helps and still works", async () => {
+  const def = (n: string) => L(200).map((_, i) => `${n}${i} = ${i}\n`).join("");
+  const c = change({ "a.txt": "x\n" }, { "lib.py": def("a"), "use.py": "from lib import a0\n" + def("b") }), id = (p: string) => c.units.find((u) => u.path === p)!.id;
+  const run = async (second: () => Piece[]) => { let n = 0; const p = await makePlan(c, "t", async () => (n++ ? second() : [piece(["u1", "u2"])]), () => {}); assert.equal(p.steps.at(-1)!.tree, tree(c)); return [p.pieces.length, n]; };
+  assert.deepEqual(await run(() => [piece([id("lib.py")]), piece([id("use.py")])]), [2, 2]);
+  assert.deepEqual(await run(() => [piece([id("use.py")]), piece([id("lib.py")])]), [1, 2]);
+  assert.deepEqual(await run(() => [piece(["u1"])]), [1, 2]);
+  assert.deepEqual(await run(() => { throw new Error("offline"); }), [1, 2]);
+});
+
 test("only proof clears a piece; the AI cannot", () => {
   assert.ok(sameProgram("a.py", "x = 1  # a\n", "x = 1\n\n# b\n"));
   assert.ok(!sameProgram("a.py", "x = 1\n", "x = 2\n"));
