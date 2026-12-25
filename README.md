@@ -1,10 +1,10 @@
 # Tranche
 
-Turns one oversized pull request into an ordered review plan: smaller pieces, what to check in each, and proof that nothing was lost.
+Turns one oversized pull request into an ordered review plan: smaller pieces, what to check in each, and proof that nothing was lost. Approve it piece by piece, and after another push, re-review only what changed.
 
 Early prototype. It reads from GitHub and works locally; it never pushes or comments.
 
-**See what it makes:** [a Cloudflare PR in 5 pieces](examples/workers-sdk-17742.md), or [all examples](examples/README.md).
+**See what it makes:** [a Cloudflare PR in 5 pieces](examples/workers-sdk-17742.md), [the same PR after another push](examples/workers-sdk-17742-second-look.md), or [all examples](examples/README.md).
 
 ## Use
 
@@ -14,6 +14,13 @@ Needs Node 22.18+, Git, Python 3, the [GitHub CLI](https://cli.github.com) and [
 npm install
 node src/cli.ts https://github.com/owner/repo/pull/123
 node src/cli.ts --repo ../my-repo --base main --head my-branch
+```
+
+Approve pieces as you review them, then run the same link again after a push:
+
+```sh
+node src/cli.ts approve https://github.com/owner/repo/pull/123 1 3
+node src/cli.ts https://github.com/owner/repo/pull/123
 ```
 
 Reports are saved in `reports/`. Each piece also becomes a local branch.
@@ -30,6 +37,15 @@ To mark more paths as sensitive, add a `tranche.json` where you run it: `{ "care
 4. For Python, JavaScript and TypeScript, code also checks that each piece parses and doesn't use names before they exist. Pieces that fail are joined.
 5. If a piece is over 300 lines and can be divided, Claude gets one more try. The new split is kept only if it passes the same checks.
 
+After you approve pieces, the next report keeps the same pieces and marks each one. This part doesn't use Claude:
+
+- **Still approved**: the edits, the lines around them, the rest of those files, and any files they import directly (Python, JavaScript and TypeScript only) are all unchanged.
+- **Check again**: the edits are the same, but one of those files changed.
+- **Changed**: shows only what differs from the version you approved.
+- **Not reviewed yet**
+
+An approval covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split and keeps your approvals.
+
 Review levels:
 
 - **Cleared**: code proves that nothing but comments, formatting or docs changed. Works for Python, JavaScript, TypeScript, Rust and Go. Claude can't clear anything. This is rare in real PRs.
@@ -44,6 +60,8 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 - Other languages aren't checked for working after each piece.
 - A new file, or one unbroken edit, can't be divided between pieces.
 - Splits and review levels can vary between runs.
+- Approvals are saved in `reviews/` on your computer. They aren't shared with your team or posted to GitHub.
+- "Still approved" doesn't follow indirect links between files, or imports in other languages.
 - Your own tests don't run unless you pass `--check`.
 
 ## Develop
