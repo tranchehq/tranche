@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { git, utf8 } from "./git.ts";
 import { analyze, BADGE, fetchPr, type Source } from "./report.ts";
-import { approve, describe, snapshot, type Review } from "./review.ts";
+import { approve, describe, snapshot, unread, type Review } from "./review.ts";
 
 /** Everything Tranche remembers about a PR. It travels inside Tranche's own comment, so there is no server. */
 type State = { review: Review; /** Who shared the split. */ by: string; /** When the current pieces were first shown. */ shown: string; /** Newest command already handled. */ last: number };
@@ -35,16 +35,18 @@ function readPlan(body: string): Review | undefined {
   const x = unpack(body.slice(body.indexOf("\n") + 1)) as unknown as Review | undefined, text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
   if (!x || !Array.isArray(x.pieces) || !x.pieces.length || x.pieces.length > 50) return undefined;
   const pieces = x.pieces.map((p) => ({
-    title: text(p?.title, 120) || "Untitled", purpose: text(p?.purpose, 1000), reason: text(p?.reason, 1000), risk: ["low", "medium", "high"].includes(p?.risk) ? p.risk : "high",
+    title: text(p?.title, 120) || "Untitled", purpose: text(p?.purpose, 1000), reason: text(p?.reason, 1000), ...(p?.about ? { about: text(p.about, 16) } : {}), risk: ["low", "medium", "high"].includes(p?.risk) ? p.risk : "high",
     edits: (Array.isArray(p?.edits) ? p.edits : []).map((e) => ({ print: text(e?.print, 80), path: text(e?.path, 4096), at: Number(e?.at) || 0, blob: "", of: 0 })),
   }));
   return { head: text(x.head, 64), pieces, approvals: [] };
 }
 
-export type Command = { kind: "run" | "approve"; numbers: number[] } | { kind: "plan"; numbers: number[]; plan: Review };
+export type Command = { kind: "run" | "approve"; numbers: number[] } | { kind: "changes"; numbers: number[]; said: string } | { kind: "plan"; numbers: number[]; plan: Review };
 export function parseCommand(body: string): Command | undefined {
   if (/^\/tranche plan\r?\n/.test(body)) { const plan = readPlan(body); return plan && { kind: "plan", numbers: [], plan }; }
   const m = body.trim().match(/^\/tranche(?:[ \t]+approve((?:[ \t,]+\d{1,4})+))?[ \t]*$/);
+  const ask = body.trim().match(/^\/tranche[ \t]+changes((?:[ \t,]+\d{1,4})+)[ \t]*(?:(?::|\r?\n)([\s\S]*))?$/);
+  if (ask) return { kind: "changes", numbers: ask[1].match(/\d+/g)!.map(Number), said: (ask[2] ?? "").trim().slice(0, 500) };
   return m ? { kind: m[1] ? "approve" : "run", numbers: (m[1]?.match(/\d+/g) ?? []).map(Number) } : undefined;
 }
 
@@ -53,7 +55,7 @@ export const safe = (s: string) => s.replace(/\s+/g, " ").split(/(`[^`]+`)/).map
   : t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replace(/[\\[\]*_~`|!]/g, "\\$&").replace(/@(?=\w)/g, "@<!-- -->").replace(/#(?=\d)/g, "#<!-- -->").replaceAll("://", ":<!-- -->//").replace(/www\./gi, "www<!-- -->."))).join("");
 
 type Result = Awaited<ReturnType<typeof analyze>>;
-const STATE = { approved: "✅ Approved", recheck: "🟠 Check again", changed: "🔁 Changed", unreviewed: "⚪ Not reviewed" };
+const STATE = { approved: "✅ Approved", recheck: "🟠 Check again", changed: "🔁 Changed", waiting: "🔴 Needs changes", unreviewed: "⚪ Not reviewed" };
 
 export function render(r: Result, url: string, state: State, notes: string[]): string {
   const { rows, c, all } = r, done = rows.filter((x) => x.review?.state === "approved").length, hidden = pack(state);
@@ -65,15 +67,15 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
     hidden, `### Tranche: ${done ? `${done} of ${rows.length} pieces approved` : rows.length > 1 ? `review this in ${rows.length} pieces` : "this is best reviewed as one piece"}`, "",
     ...notes.flatMap((n) => [`> ${n}`, ""]),
     "| | Piece | Lines | Care | Status |", "| --- | --- | --- | --- | --- |",
-    ...rows.map((x, i) => `| ${i + 1} | ${safe(x.title)} | ${x.toReview} | ${BADGE[x.level].replace(" review", "")} | ${STATE[x.review?.state ?? "unreviewed"]}${x.review?.state === "changed" ? ` (${x.review.fresh.reduce((a, f) => a + f.lines, 0)} lines)` : ""} |`), "",
+    ...rows.map((x, i) => `| ${i + 1} | ${safe(x.title)} | ${x.review?.state === "changed" ? `${unread(x.review)} new of ${x.toReview}` : x.toReview} | ${BADGE[x.level].replace(" review", "")} | ${STATE[x.review?.state ?? "unreviewed"]}${x.review?.asked && x.review.state === "changed" ? " after a request" : ""} |`), "",
     ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ")}`, ""] : []),
     ...(detail ? rows.flatMap((x, i) => [
       `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
-      ...(x.review && x.review.state !== "unreviewed" ? (detail > 1 || x.review.state !== "changed" ? describe(x.review) : ["🔁 **Changed since it was approved**", ""]) : []),
-      safe(x.purpose), "", `**Check:** ${safe(x.why)}`, "",
+      ...(x.review && x.review.state !== "unreviewed" ? (detail > 1 || x.review.state !== "changed" ? describe(x.review, 80, safe) : ["🔁 **Changed since it was last read**", ""]) : []),
+      safe(x.purpose), "", ...(x.why ? [`**Check:** ${safe(x.why)}`, ""] : []), ...(x.oldAdvice ? [`_Advice from before the last changes, so it may no longer be true:_ ${safe(x.oldAdvice)}`, ""] : []),
       ...x.paths.slice(0, 15).map((p) => file(x, p)), ...(x.paths.length > 15 ? [`- and ${x.paths.length - 15} more files`] : []), "", "</details>", "",
     ]) : ["The details are too long for a GitHub comment. Run Tranche on your computer to see them.", ""]),
-    "**After you've read a piece,** comment `/tranche approve 1` (or several: `1 3`).", "",
+    "**After you've read a piece,** comment `/tranche approve 1` (or several: `1 3`). If it isn't right, comment `/tranche changes 1: what to fix`, and the next push shows only what's new.", "",
     `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. Split shared by ${safe(state.by)}. The project's tests were not run. Approvals here don't replace GitHub's own approval.</sub>`,
   ].join("\n");
   for (const d of [2, 1, 0]) { const s = build(d); if (s.length <= LIMIT) return s; }
@@ -103,12 +105,12 @@ export async function run({ api, repo, number, server = "https://github.com", fe
     if (!who.get(login)) { await no("only people with write access can do that."); continue; }
     if (cmd.kind === "plan") { review = { ...cmd.plan, approvals: review?.approvals ?? [] }; by = login; replanned = true; await react("+1"); continue; }
     if (kind === "run") { await react(review ? "+1" : "confused"); continue; }
-    if (login === pr.user?.login) { await no("you can't approve your own PR."); continue; }
+    if (login === pr.user?.login) { await no(kind === "approve" ? "you can't approve your own PR." : "you can't review your own PR."); continue; }
     if (!review || !old || replanned) { await no("the pieces weren't shown yet. Please look at them first."); continue; }
     if (comment.updated_at !== comment.created_at) { await no("the comment was edited. Please post a new one."); continue; }
     // GitHub's times are whole seconds, and nobody reads a report in ten of them.
     if (Date.parse(comment.created_at) < Date.parse(old.shown) + 10_000) { await no("the report changed around the same time. Please look again."); continue; }
-    try { review = approve(review, numbers, login, comment.created_at); await react("+1"); } catch (e) { await no((e as Error).message); }
+    try { review = approve(review, numbers, login, comment.created_at, cmd.kind === "changes" ? cmd.said : undefined); await react("+1"); } catch (e) { await no((e as Error).message); }
   }
 
   if (!review) return "no plan shared yet";

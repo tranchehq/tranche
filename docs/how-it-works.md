@@ -12,14 +12,17 @@ Claude suggests the split. Plain code checks it.
 
 ## After another push
 
-Once you've approved pieces, the next report keeps the same pieces and marks each one. This part doesn't use Claude:
+Once you've approved pieces or asked for changes, the next report keeps the same pieces and marks each one. This part doesn't use Claude:
 
 - **Still approved**: the edits, the lines around them, the rest of those files, and any files they directly rely on are all unchanged.
 - **Check again**: the edits are the same, but one of those files changed.
-- **Changed**: shows only what differs from the version you approved.
+- **Changed**: shows only what differs from the version you last read, whether you approved it or asked for changes.
+- **Needs changes**: you asked for changes, and the piece is still the same.
 - **Not reviewed yet**
 
-An approval covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split and keeps your approvals.
+Claude's advice is written once, for the first version. When a piece changes, its advice is marked as old, because it may describe something already fixed.
+
+A decision covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split with fresh advice, and keeps your decisions. To undo an approval, run `tranche changes` on that piece.
 
 ## Languages
 
@@ -48,12 +51,13 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 | --- | --- |
 | `--repo ../my-repo --base main --head my-branch` | Uses a local branch instead of a GitHub PR |
 | `--check "npm test"` | Runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust. |
+| `--note "why"` | With `tranche changes`: what needs to change |
 | `--replan` | Asks Claude for a new split and keeps your approvals |
 
 - To mark more paths as sensitive, add a `tranche.json` where you run it: `{ "careful": ["^src/ledger/"] }`
 - `TRANCHE_MODEL` changes the Claude model. The default is `sonnet`.
 - Reports, downloads and approvals are saved in `~/.tranche`. `TRANCHE_HOME` changes that folder.
-- Each piece also becomes a local Git branch, named in the report.
+- `tranche show` prints one piece's code. Each piece is also a local Git branch, `tranche/<name>/<number>`, built on the one before. Tranche removes its own old branches when the change is updated.
 
 ## Limits
 

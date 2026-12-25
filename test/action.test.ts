@@ -38,9 +38,19 @@ test("a team approves in comments, and a push only reopens what it touched", asy
   say("sam", "/tranche approve 1", 60); say("ann", "/tranche approve 2", 61);
   assert.equal(await go(62), "updated"); assert.match(report(), /2 of 2 pieces approved/); assert.match(report(), /by sam on 2026-01-01/);
   push({ "b.py": L("b", " + 1") });
-  await go(120); assert.match(report(), /1 of 2 pieces approved/); assert.match(report(), /🔁 Changed \(2 lines\)/);
+  await go(120); assert.match(report(), /1 of 2 pieces approved/); assert.match(report(), /2 new of 200 .*🔁 Changed/);
   assert.equal(w.comments.filter((x) => x.user === BOT).length, 1);
   await go(130); assert.match(report(), /1 of 2/);
+});
+
+test("asking for changes is remembered, so the next push shows only the fix", async () => {
+  const { w, say, go, push, report } = world(); await go(0);
+  say("sam", "/tranche changes 2: line 5 is wrong @ann <b>", 60); await go(61);
+  assert.match(report(), /🔴 Needs changes/); assert.match(report(), /asked by sam/); assert.match(report(), /line 5 is wrong/); assert.ok(!/@ann|<b> *\n/.test(report()));
+  push({ "b.py": L("b", " + 1") }); await go(120);
+  assert.match(report(), /2 new of 200 .*🔁 Changed after a request/); assert.match(report(), /Changed since sam asked for changes: 2 lines/); assert.match(report(), /may no longer be true/);
+  say("ann", "/tranche approve 2", 180); await go(181);
+  assert.match(report(), /1 of 2 pieces approved/); assert.equal(w.reactions.at(-1), "+1");
 });
 
 test("approvals that shouldn't count don't", async () => {
@@ -50,6 +60,8 @@ test("approvals that shouldn't count don't", async () => {
     ["sam", "/tranche approve 1", 60, { updated_at: at(70) }, /edited/],
     ["sam", "/tranche approve 1", 5, {}, /changed around the same time/],
     ["sam", "/tranche approve 9", 60, {}, /1 to 2/],
+    ["dev", "/tranche changes 1: no", 60, {}, /review your own PR/],
+    ["stranger", "/tranche changes 1: no", 60, {}, /only people with write access/],
   ];
   for (const [who, body, s, more, why] of cases) {
     const { w, say, go, report } = world(); await go(0); say(who, body, s, more); await go(90);
@@ -86,7 +98,9 @@ test("a plan can't leave edits out or bring its own approvals", async () => {
 test("commands, hidden state and outside text are read strictly", () => {
   assert.deepEqual(parseCommand("/tranche approve 1, 3"), { kind: "approve", numbers: [1, 3] });
   assert.deepEqual(parseCommand(" /tranche \n")?.kind, "run");
-  for (const s of ["/tranche approve", "/tranche approve all", "please /tranche", "> /tranche approve 1", "/tranche approve 1\nnot really", "/tranches", "/tranche plan\nhello"]) assert.equal(parseCommand(s), undefined, s);
+  assert.deepEqual(parseCommand("/tranche changes 1, 3: fix 2 things"), { kind: "changes", numbers: [1, 3], said: "fix 2 things" });
+  assert.deepEqual(parseCommand("/tranche changes 2\nwhy\nnot"), { kind: "changes", numbers: [2], said: "why\nnot" });
+  for (const s of ["/tranche approve", "/tranche approve all", "/tranche changes", "/tranche changes 1 because", "/tranche changes: 1", "please /tranche", "> /tranche approve 1", "/tranche approve 1\nnot really", "/tranches", "/tranche plan\nhello"]) assert.equal(parseCommand(s), undefined, s);
   assert.equal(unpack("hello"), undefined); assert.equal(unpack("<!-- tranche:v1 AAAA -->"), undefined);
   const s = { review: { head: "h", pieces: [], approvals: [] }, by: "sam", shown: "x", last: 3 }; assert.deepEqual(unpack(pack(s) + "\nmore"), s);
   const t = safe("hi @team <img src=x> [a](https://evil.example) #12 `@keep|x`");

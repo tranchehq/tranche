@@ -2,16 +2,26 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { factsFor, resolve } from "./check.ts";
-import { git, utf8 } from "./git.ts";
+import { git, latin1, utf8 } from "./git.ts";
 import { reliesOn } from "./langs.ts";
 import type { Piece } from "./plan.ts";
 import { lines, type Change, type Unit } from "./units.ts";
 
 /** One edit as a reviewer saw it. `print` changes if the edit or the code right around it changes. */
 type Edit = { print: string; path: string; at: number; blob: string; /** How many edits the file had. */ of: number };
-type Approval = Edit & { head: string; by: string; when: string; piece: string };
+/** One edit somebody read, and what they decided. */
+type Mark = Edit & {
+  head: string; by: string; when: string; piece: string;
+  /** Set when they asked for changes instead of approving, with what they said. */
+  asks?: string;
+  /** Set when an approval replaced someone else's request for changes. */
+  over?: string;
+  /** Every edit in this version of the file had been read, so later versions can be compared with it. */
+  whole?: boolean;
+};
 type SavedPiece = Omit<Piece, "units"> & { edits: Edit[] };
-export type Review = { head: string; pieces: SavedPiece[]; approvals: Approval[] };
+/** `approvals` holds every mark, including requests for changes. `commits` are the pieces as last reported, on this computer. */
+export type Review = { head: string; pieces: SavedPiece[]; approvals: Mark[]; commits?: string[] };
 
 export const load = (file: string): Review | undefined => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined);
 export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(r, null, 1)); }
@@ -33,18 +43,28 @@ export function edits(c: Change): Map<string, Edit> {
   return out;
 }
 
-export function snapshot(c: Change, pieces: Piece[], approvals: Approval[] = []): Review {
+const digest = (es: Edit[]) => createHash("sha256").update(es.map((e) => e.print).sort().join()).digest("hex").slice(0, 16);
+/** Whether a piece changed after its advice was written, so the advice may no longer be true. */
+export const outdated = (p: Piece, es: Map<string, Edit>) => !!p.about && p.about !== digest(p.units.map((id) => es.get(id)!));
+
+export function snapshot(c: Change, pieces: Piece[], approvals: Mark[] = []): Review {
   const es = edits(c);
-  return { head: c.head, approvals, pieces: pieces.map(({ units, ...p }) => ({ ...p, edits: units.map((id) => es.get(id)!) })) };
+  return { head: c.head, approvals, pieces: pieces.map(({ units, ...p }) => { const mine = units.map((id) => es.get(id)!); return { ...p, about: p.about ?? digest(mine), edits: mine }; }) };
 }
 
-/** Approves what the last report showed, never something pushed since. */
-export function approve(r: Review, numbers: number[], by: string, when: string): Review {
+/** Records a decision on what the last report showed, never on something pushed since. `asks` means it needs changes. */
+export function approve(r: Review, numbers: number[], by: string, when: string, asks?: string): Review {
   const bad = numbers.find((n) => !Number.isInteger(n) || !r.pieces[n - 1]);
   if (!numbers.length || bad !== undefined) throw new Error(`Choose pieces from 1 to ${r.pieces.length}.`);
-  const fresh = [...new Set(numbers)].flatMap((n) => r.pieces[n - 1].edits.map((e) => ({ ...e, head: r.head, by, when, piece: r.pieces[n - 1].title })));
-  const mine = new Set(fresh.map((e) => e.print));
-  return { ...r, approvals: [...r.approvals.filter((a) => !mine.has(a.print)), ...fresh] };
+  const old = new Map(r.approvals.map((a) => [a.print, a])), all = r.pieces.flatMap((p) => p.edits), now = new Set(all.map((e) => e.print));
+  const fresh = [...new Set(numbers)].flatMap((n) => r.pieces[n - 1].edits.map((e): Mark => {
+    const was = old.get(e.print), over = asks === undefined && was ? (was.asks !== undefined && was.by !== by ? was.by : was.over) : undefined;
+    return { ...e, head: r.head, by, when, piece: r.pieces[n - 1].title, ...(asks === undefined ? {} : { asks }), ...(over ? { over } : {}) };
+  }));
+  const mine = new Set(fresh.map((e) => e.print)), kept = r.approvals.filter((a) => !mine.has(a.print)), read = new Set([...kept.map((a) => a.print), ...mine]);
+  const whole = new Set([...new Set(fresh.map((e) => e.path))].filter((path) => all.every((e) => e.path !== path || read.has(e.print))));
+  // Once this whole version of a file has been read, marks on edits it no longer has are history.
+  return { ...r, approvals: [...kept.filter((a) => !whole.has(a.path) || now.has(a.print)), ...fresh.map((e) => (whole.has(e.path) ? { ...e, whole: true } : e))] };
 }
 
 /** Puts a new version of the PR into the pieces already under review, so they don't shift between pushes. */
@@ -61,12 +81,21 @@ export function regroup(c: Change, r: Review): Piece[] {
   return extra.length ? [...kept, { title: "Added since this PR was split", purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: "Nobody has described or rated these files yet, so read them in full.", units: extra }] : kept;
 }
 
+/** A change with the three lines above and below it, so it can be read where it stands. */
+function around(hunk: string, file: string[], from: number, count: number): string {
+  const first = count ? from - 1 : from, show = (ls: string[]) => ls.map((l) => " " + (l.endsWith("\n") ? l : l + "\n")).join(""), [, head, body] = hunk.match(/^(@@.*\n)?([\s\S]*)$/)!;
+  return (head ?? "") + show(file.slice(Math.max(0, first - 3), first)) + (body.endsWith("\n") ? body : body + "\n") + show(file.slice(first + count, first + count + 3));
+}
+
 export type Status = {
-  state: "unreviewed" | "approved" | "recheck" | "changed";
+  /** "waiting" means somebody asked for changes and the piece is still as they saw it. */
+  state: "unreviewed" | "approved" | "recheck" | "changed" | "waiting";
   /** Who approved it, or why it needs another look. */
   notes: string[];
-  /** Edits nobody approved, with only the lines that differ from the approved version where there is one. */
-  fresh: { unit: Unit; text: string; lines: number }[];
+  /** Who asked for changes the last time this was read, and what they said. */
+  asked?: { by: string; said: string[] };
+  /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
+  fresh: { unit: Unit; at: number; text: string; lines: number }[];
 };
 
 /** Paths whose contents differ between two versions of the repository, or null if the old one is gone. */
@@ -75,21 +104,21 @@ function changedPaths(c: Change, old: string): string[] | null {
   try { return git(c.repo, ["diff", "--name-only", "--no-renames", "-z", old, c.head]).split("\0").filter(Boolean); } catch { return null; }
 }
 
-export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Approval[]): { pieces: Status[]; gone: string[] } {
+export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; gone: string[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
   const facts = factsFor(contents), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
-  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), diffs = new Map<string, Map<string, string[]> | null>();
-  /** What differs from the approved file, shared out among its unapproved edits. Null unless every edit in it was approved together. */
-  const compare = (path: string): Map<string, string[]> | null => {
-    const seen = approvals.filter((a) => a.path === path), last = seen.at(-1), open = c.units.filter((u) => u.path === path && isOpen(u));
-    if (!last || seen.filter((a) => a.head === last.head).length !== last.of) return null;
+  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), diffs = new Map<string, Map<string, { at: number; text: string }[]> | null>();
+  /** What differs from the last version of a file that was read completely, shared out among its unread edits. Null if there was none. */
+  const compare = (path: string): Map<string, { at: number; text: string }[]> | null => {
+    const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1), open = c.units.filter((u) => u.path === path && isOpen(u));
+    if (!last || (!last.whole && seen.filter((a) => a.head === last.head).length !== last.of)) return null;
     try {
-      const diff = git(c.repo, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", last.blob, es.get(open[0].id)!.blob]), parts = new Map<string, string[]>(open.map((u) => [u.id, []]));
+      const diff = git(c.repo, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", last.blob, es.get(open[0].id)!.blob]), parts = new Map<string, { at: number; text: string }[]>(open.map((u) => [u.id, []])), now = lines(c.blob(es.get(open[0].id)!.blob));
       const hunks = [...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@.*\n(?:[-+\\].*\n?)*/gm)];
       if (!hunks.length && last.blob !== es.get(open[0].id)!.blob) return null;
       for (const h of hunks) {
-        const from = +h[1], to = from + Math.max(0, +(h[2] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
-        parts.get(open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id)!.push(h[0]);
+        const count = +(h[2] ?? 1), from = +h[1], to = from + Math.max(0, +(h[2] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
+        parts.get(open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id)!.push({ at: Math.max(1, from), text: around(h[0], now, from, count) });
       }
       return parts;
     } catch { return null; }
@@ -97,15 +126,21 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
   const fresh = (unit: Unit) => {
     if (!diffs.has(unit.path)) diffs.set(unit.path, compare(unit.path));
     const hunks = diffs.get(unit.path)?.get(unit.id);
-    if (!hunks) return { unit, text: unit.text, lines: unit.added + unit.removed };
-    const text = hunks.join("");
-    return { unit, text: utf8(text) || "(this edit is the same; the code right around it changed)", lines: (text.match(/^[-+]/gm) ?? []).length };
+    if (!hunks) {
+      const text = unit.kind === "edit" ? around(latin1(unit.text), lines(c.blob(es.get(unit.id)!.blob)), unit.newStart, unit.newCount) : unit.text;
+      return { unit, at: Math.max(1, unit.newStart), text: unit.kind === "edit" ? utf8(text) : text, lines: unit.added + unit.removed };
+    }
+    const text = hunks.map((h) => h.text).join("");
+    return { unit, at: hunks[0]?.at ?? unit.newStart, text: utf8(text) || "(this edit is the same; the code right around it changed)", lines: (text.match(/^[-+]/gm) ?? []).length };
   };
   const out = pieces.map((p): Status => {
     const us = c.units.filter((u) => p.units.includes(u.id)), got = us.map((u) => ok.get(es.get(u.id)!.print)).filter((a) => a !== undefined);
-    const by = [...new Set(got.map((a) => `${a.by} on ${a.when.slice(0, 10)}`))];
-    if (!got.length && !us.some((u) => approvals.some((a) => a.path === u.path && a.piece === p.title))) return { state: "unreviewed", notes: [], fresh: [] };
-    if (got.length < us.length) return { state: "changed", notes: by, fresh: us.filter(isOpen).map(fresh) };
+    const by = [...new Set(got.map((a) => `${a.by} on ${a.when.slice(0, 10)} (version ${a.head.slice(0, 7)})`))];
+    const read = approvals.filter((a) => a.piece === p.title && us.some((u) => u.path === a.path));
+    if (!got.length && !read.length) return { state: "unreviewed", notes: [], fresh: [] };
+    const asks = (got.some((a) => a.asks !== undefined) ? got : read.filter((a) => a.when === read.at(-1)!.when)).filter((a) => a.asks !== undefined);
+    const asked = asks.length ? { asked: { by: [...new Set(asks.map((a) => a.by))].join(", "), said: [...new Set(asks.map((a) => a.asks!))].filter(Boolean) } } : {};
+    if (got.length < us.length) return { state: "changed", notes: by, fresh: us.filter(isOpen).map(fresh), ...asked };
     // The edits are identical. Now see whether code they rely on moved underneath them.
     const mine = new Set(us.map((u) => u.path)), moved = new Set<string>();
     for (const head of new Set(got.map((a) => a.head))) {
@@ -121,19 +156,26 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     }
     for (const path of mine) for (const hit of reliesOn(path, others, contents)) used.add(hit);
     const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${code(used)}, which changed`] : [])];
-    return notes.length ? { state: "recheck", notes, fresh: [] } : { state: "approved", notes: by, fresh: [] };
+    if (asks.length) return { state: "waiting", notes, fresh: [], ...asked };
+    const over = [...new Set(got.map((a) => a.over).filter(Boolean))];
+    return notes.length ? { state: "recheck", notes, fresh: [] } : { state: "approved", notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
   });
   const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));
-  return { pieces: out, gone: [...new Set(approvals.filter((a) => !now.has(a.print) && !open.has(a.path)).map((a) => a.path))] };
+  return { pieces: out, gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && !open.has(a.path)).map((a) => a.path))] };
 }
 
-/** The status line, and any new edits, for one piece of the report. */
-export function describe(s: Status): string[] {
+const count = (n: number) => `${n} line${n === 1 ? "" : "s"}`;
+/** How many new lines a piece has for someone who has read the earlier version. */
+export const unread = (s: Status) => s.fresh.reduce((a, f) => a + f.lines, 0);
+
+/** The status line, and any new edits, for one piece of the report. `clean` makes people's own words safe to show. */
+export function describe(s: Status, max = 80, clean = (x: string) => x): string[] {
+  const said = s.asked?.said.flatMap((x) => [`> ${clean(x.replace(/\s+/g, " "))}`, ""]) ?? [], who = clean(s.asked?.by ?? "");
   if (s.state === "unreviewed") return ["⚪ **Not reviewed yet**", ""];
-  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it changed.`, ""];
+  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it changed since.`, ""];
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.`, ""];
-  const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.unit.newStart}\n${f.text.trimEnd()}`).join("\n\n").split("\n"), cut = text.length > 80;
+  if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.`, "", ...said];
+  const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n"), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
-  const n = s.fresh.reduce((a, f) => a + f.lines, 0);
-  return [`🔁 **Changed since it was approved: ${n} line${n === 1 ? "" : "s"} to read**`, "", fence + "diff", ...text.slice(0, 80), ...(cut ? [`... ${text.length - 80} more lines on the branch`] : []), fence, ""];
+  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, fence + "diff", ...text.slice(0, max), ...(cut ? [`... ${text.length - max} more lines in this piece`] : []), fence, ""];
 }

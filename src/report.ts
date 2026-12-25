@@ -7,14 +7,16 @@ import { git, latin1, utf8 } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
 import { askClaude, makePlan, settle, type Ask } from "./plan.ts";
-import { describe, regroup, statuses, type Review } from "./review.ts";
+import { describe, edits, outdated, regroup, statuses, unread, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { readChange } from "./units.ts";
 
-export type Source = { repo: string; base: string; head: string; title: string; label: string };
+export type Source = { repo: string; base: string; head: string; title: string; label: string; /** What is compared, when there's no PR link. */ from?: string; /** Branches from earlier versions, which this one replaces. */ replaces?: RegExp };
 export const BADGE: Record<Level, string> = { cleared: "🟢 Cleared", quick: "🟢 Quick look", normal: "🟡 Normal review", careful: "🔴 Careful review" };
 export const parsePr = (url: string) => { const m = url.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/); if (!m) throw new Error("that isn't a GitHub pull request link. Run tranche --help to see how to use it."); return m; };
+
+export const repoFor = (url: string) => { const [, owner, name] = parsePr(url); return join(DATA, "repos", `${owner}__${name}.git`); };
 
 export function fetchPr(url: string): Source {
   const m = parsePr(url);
@@ -28,7 +30,7 @@ export function fetchPr(url: string): Source {
   };
   const pr = JSON.parse(api(`repos/${slug}/pulls/${num}`, "{title, base: .base.sha, head: .head.sha}"));
   const base = api(`repos/${slug}/compare/${pr.base}...${pr.head}`, ".merge_base_commit.sha");
-  const repo = join(DATA, "repos", `${owner}__${name}.git`);
+  const repo = repoFor(url);
   if (!existsSync(repo)) {
     mkdirSync(repo, { recursive: true });
     git(repo, ["init", "-q", "--bare"]);
@@ -39,11 +41,17 @@ export function fetchPr(url: string): Source {
 }
 
 export function reviewSummary({ pieces, gone }: ReturnType<typeof statuses>): string[] {
-  const n = (s: string) => pieces.filter((p) => p.state === s).length, read = pieces.flatMap((p) => p.fresh).reduce((a, f) => a + f.lines, 0);
+  const n = (s: string) => pieces.filter((p) => p.state === s).length, read = pieces.reduce((a, p) => a + unread(p), 0);
   return [
-    `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} lines) · ⚪ ${n("unreviewed")} not reviewed**`, "",
+    `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} line${read === 1 ? "" : "s"} to read) · 🔴 ${n("waiting")} waiting for changes · ⚪ ${n("unreviewed")} not reviewed**`, "",
     ...(gone.length ? [`⚠️ Edits you approved are no longer in the PR: ${gone.map((p) => `\`${utf8(p)}\``).join(", ")}`, ""] : []),
   ];
+}
+
+/** Removes branches Tranche made for an earlier version. Git keeps one that is checked out, and nobody else's are touched. */
+function tidy(repo: string, here: string, count: number, replaces?: RegExp) {
+  const mine = git(repo, ["for-each-ref", "--format=%(refname:short)%09%(authoremail)", "refs/heads/tranche/"]).split("\n").map((l) => l.split("\t")).filter(([, who]) => who === "<tranche@localhost>").map(([b]) => b);
+  for (const b of mine) if (b.startsWith(here) ? Number(b.slice(here.length)) > count : replaces?.test(b)) try { git(repo, ["branch", "-D", "--", b]); } catch { /* checked out */ }
 }
 
 export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; ask?: Ask; log?: (s: string) => void };
@@ -54,7 +62,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   if (!c.units.length) throw new Error("This PR changes nothing.");
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
   const all = size(c.units), generated = generatedFiles(c), approvals = before?.approvals ?? [];
-  log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; planning`);
+  log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; ${reuse && before ? "keeping the pieces you know" : "planning"}`);
   need([...(reuse || ask !== askClaude ? [] : ["claude" as const]), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
   await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
   const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask, log, generated);
@@ -69,13 +77,18 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
 
   const empty = { tree: "", contents: new Map(c.files.flatMap((f): [string, string | null][] => [[f.path, f.status === "A" || f.status === "R" || f.status === "C" ? null : c.blob(f.oldSha)], ...(f.status === "R" ? [[f.oldPath!, c.blob(f.oldSha)] as [string, string]] : [])])) };
   let parent = c.base;
+  const here = `tranche/${src.label}/`;
+  tidy(c.repo, here, plan.pieces.length, src.replaces);
+  const prints = edits(c);
   const rows = plan.pieces.map((p, i) => {
     const us = c.units.filter((u) => p.units.includes(u.id)), paths = [...new Set(us.map((u) => u.path))];
-    const verdict = judge(i ? plan.steps[i - 1] : empty, plan.steps[i], p, { units: us, generated, cfg });
+    // Advice about an earlier version can be wrong now, so it's kept apart from what is known about this one.
+    const rate = (reason: string) => judge(i ? plan.steps[i - 1] : empty, plan.steps[i], { risk: p.risk, reason }, { units: us, generated, cfg }), full = rate(p.reason), old = outdated(p, prints) && full.why.endsWith(p.reason);
+    const verdict = { level: full.level, why: old ? rate("").why.trim() : full.why, oldAdvice: old ? p.reason : undefined };
     const total = size(us), gen = size(us.filter((u) => generated.has(u.path)));
     const moved = movedLines(us.filter((u) => !generated.has(u.path))).lines;
     parent = git(c.repo, ["commit-tree", plan.steps[i].tree, "-p", parent], latin1(`${p.title}\n\n${p.purpose}\n`)).trim();
-    const branch = `tranche/${src.label}/${i + 1}`;
+    const branch = `${here}${i + 1}`;
     git(c.repo, ["update-ref", `refs/heads/${branch}`, parent]);
     const tally = new Map<string, number>();
     for (const u of us) for (const o of owners(rules, u.path)) tally.set(o, (tally.get(o) ?? 0) + u.added + u.removed);
@@ -89,12 +102,18 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     return { ...p, ...verdict, review: review?.pieces[i], ...total, generated: gen.add + gen.del, moved, tests: size(us.filter((u) => isTest(u.path) && !generated.has(u.path))), toReview: total.add + total.del - gen.add - gen.del - 2 * moved, paths, branch, commit: parent, check, owners: [...tally].sort((a, b) => b[1] - a[1]).map(([o]) => o) };
   });
 
+  const lead = (r: (typeof rows)[number]) => {
+    const s = r.review?.state, whole = `${r.toReview} line${r.toReview === 1 ? "" : "s"}`;
+    return s === "changed" ? `**${unread(r.review!)} new line${unread(r.review!) === 1 ? "" : "s"} to read**, ${whole} in the piece` : s === "approved" || s === "waiting" ? `nothing new to read, ${whole} in the piece` : `**${whole} to review**`;
+  };
+  const show = `tranche show ${url ?? src.from ?? ""}`.trim();
   const md = [
-    `# ${src.title}`, "", `${url ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
+    `# ${src.title}`, "", `${url ?? src.from ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...(review ? reviewSummary(review) : []),
     ...rows.flatMap((r, i) => [
-      `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · **${r.toReview} lines to review**${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""} · ${r.owners.length ? r.owners.join(", ") : "no listed owner"}${r.check ? ` · check ${r.check}` : ""}`, "",
-      ...(r.review ? describe(r.review) : []), r.purpose, "", `**Review:** ${r.why}`, "", ...r.paths.map((p) => `- \`${p}\``), "", `Branch: \`${r.branch}\``, "",
+      `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
+      ...(r.review ? describe(r.review, 200) : []), r.purpose, "",
+      ...(r.why ? [`**Review:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Advice from before the last changes, so it may no longer be true: ${r.oldAdvice}_`, ""] : []), ...r.paths.map((p) => `- \`${p}\``), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,

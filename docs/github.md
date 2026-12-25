@@ -42,6 +42,7 @@ tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
 | Comment on the PR | What it does |
 | --- | --- |
 | `/tranche approve 1 3` | Approves pieces 1 and 3 |
+| `/tranche changes 2: what to fix` | Asks for changes in piece 2. After the next push, the plan shows only what's new in it. |
 | `/tranche` | Refreshes the plan |
 
 ## Make it automatic
@@ -64,6 +65,7 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 
 - Only people with write access can share a plan or approve, and nobody can approve their own PR.
 - An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
+- The latest decision on a piece counts. If someone approves a piece after a teammate asked for changes, the plan says so.
 - Edited comments don't count.
 - It doesn't replace GitHub's own approval, and it doesn't block merging.
 
