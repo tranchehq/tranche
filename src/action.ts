@@ -10,7 +10,8 @@ type State = { review: Review; /** Who shared the split. */ by: string; /** When
 type Comment = { id: number; body: string; created_at: string; updated_at: string; user: { login: string; type: string } | null };
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
 
-const MARK = "<!-- tranche:v1 ", BOT = "github-actions[bot]", LIMIT = 65_000;
+export const BOT = "github-actions[bot]";
+const MARK = "<!-- tranche:v1 ", LIMIT = 65_000;
 const hide = (x: unknown) => `${MARK}${gzipSync(JSON.stringify(x)).toString("base64")} -->`;
 export const pack = (s: State) => hide(s);
 export function unpack(body: string): State | undefined {
@@ -25,6 +26,9 @@ export function planComment({ head, pieces }: Review): string {
   if (body.length > LIMIT) throw new Error("This PR has too many separate edits to share in a comment.");
   return body;
 }
+
+/** Whether a comment is a shared plan, or the bot's report of one. */
+export const hasPlan = (body: string, bot: boolean) => (bot ? !!unpack(body) : parseCommand(body)?.kind === "plan");
 
 /** Someone else's comment, so nothing in it is trusted beyond being a way to group the edits. */
 function readPlan(body: string): Review | undefined {

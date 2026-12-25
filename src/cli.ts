@@ -11,6 +11,7 @@ import { analyze, fetchPr, parsePr } from "./report.ts";
 import { approve, load, save, snapshot } from "./review.ts";
 import type { Config } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
+import { hub, look } from "./watch.ts";
 
 const USAGE = `tranche <github PR link>
 tranche --repo <path> --base <ref> --head <branch>
@@ -18,18 +19,53 @@ tranche approve <github PR link> <piece numbers>
 tranche share <github PR link>   comment the split on the PR, so your team can approve it there
 tranche approve --repo <path> --head <branch> <piece numbers>
 
+tranche watch <owner/repo>       do both by itself for big PRs you open or are asked to review
+
+  --min-lines 300       for watch: skip smaller PRs
   --version
   --replan              ask Claude for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
-Only share posts anything to GitHub.`;
+Only share and watch post anything to GitHub.`;
 const log = (s: string) => console.error("  " + s);
 /** Approvals live here, on this machine only. */
 const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g, "_") + ".json");
 const prKey = (url: string) => parsePr(url).slice(1).join("__").toLowerCase();
 const localKey = (repo: string, head: string) => `local__${basename(resolve(repo))}__${createHash("sha256").update(`${resolve(repo)}\0${head}`).digest("hex").slice(0, 12)}`;
 
+const gh = (args: string[], input?: string) => execFileSync("gh", ["api", ...args], { input, stdio: ["pipe", "pipe", "pipe"] }).toString().trim();
+
+function needSetup(repo: string) {
+  try { gh([`repos/${repo}/contents/.github/workflows/tranche.yml`, "--jq", ".sha"]); }
+  catch { throw new Error(`${repo} isn't set up for Tranche yet, so nothing was posted. See https://github.com/tranchehq/tranche/blob/main/docs/github.md`); }
+}
+
+function share(url: string): string {
+  const [, owner, name, num] = parsePr(url), saved = load(reviewFile(prKey(url)));
+  if (!saved) throw new Error(`Split it first: tranche ${url}`);
+  need(["gh"]); needSetup(`${owner}/${name}`);
+  return gh([`repos/${owner}/${name}/issues/${num}/comments`, "--input", "-", "--jq", ".html_url"], JSON.stringify({ body: planComment(saved) }));
+}
+
+async function watch(repo: string, minLines: number) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !(minLines > 0)) throw new Error("Tell it which repo to watch: tranche watch owner/repo");
+  need(["git", "gh", "claude"]); needSetup(repo);
+  const h = hub(repo), seen = new Set<string>();
+  log(`watching ${repo} for PRs of ${minLines}+ lines that ${h.me} opened or was asked to review. Press Ctrl+C to stop.`);
+  for (;;) {
+    try {
+      await look(h, seen, minLines, async (n) => {
+        const url = `https://github.com/${repo}/pull/${n}`, src = fetchPr(url);
+        const { c, plan } = await analyze(src, { url, log });
+        save(reviewFile(prKey(url)), snapshot(c, plan.pieces));
+        log(`#${n}: ${plan.pieces.length} pieces, shared at ${share(url)}`);
+      }, log);
+    } catch (e) { log(`couldn't check GitHub, trying again in a minute: ${String((e as Error).message).split("\n")[0]}`); }
+    await new Promise((r) => setTimeout(r, 60_000));
+  }
+}
+
 async function main() {
-  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, version: { type: "boolean" }, help: { type: "boolean" } } });
+  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, help: { type: "boolean" } } });
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
   if (positionals[0] === "approve") {
@@ -41,15 +77,8 @@ async function main() {
     save(file, approve(saved, numbers, by, new Date().toISOString()));
     return console.log(`Approved ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
-  if (positionals[0] === "share") {
-    const [, owner, name, num] = parsePr(positionals[1] ?? ""), saved = load(reviewFile(prKey(positionals[1])));
-    if (!saved) throw new Error(`Split it first: tranche ${positionals[1]}`);
-    need(["gh"]);
-    const gh = (args: string[], input?: string) => execFileSync("gh", ["api", ...args], { input, stdio: ["pipe", "pipe", "pipe"] }).toString().trim();
-    try { gh([`repos/${owner}/${name}/contents/.github/workflows/tranche.yml`, "--jq", ".sha"]); }
-    catch { throw new Error(`${owner}/${name} isn't set up for Tranche yet, so nothing was posted. See https://github.com/tranchehq/tranche/blob/main/docs/github.md`); }
-    return console.log(`Shared: ${gh([`repos/${owner}/${name}/issues/${num}/comments`, "--input", "-", "--jq", ".html_url"], JSON.stringify({ body: planComment(saved) }))}`);
-  }
+  if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
+  if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300));
   if (positionals[0] === "github-action") return actionMain();
   if (positionals[0]) parsePr(positionals[0]);
   need(positionals[0] ? ["git", "gh"] : ["git"]);

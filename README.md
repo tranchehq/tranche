@@ -34,11 +34,17 @@ Split a PR on your computer, then put the plan on GitHub:
 tranche share https://github.com/owner/repo/pull/123
 ```
 
+Or let it do that by itself for big PRs you open or are asked to review:
+
+```sh
+tranche watch owner/repo
+```
+
 Teammates approve pieces by commenting `/tranche approve 1 3`, and Tranche updates the plan after every push. There's no server, API key or new account. [Set it up](docs/github.md).
 
 ## Get started
 
-Nothing is posted to GitHub unless you run `tranche share`.
+Nothing is posted to GitHub unless you run `tranche share` or `tranche watch`.
 
 
 You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.

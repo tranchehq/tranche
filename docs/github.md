@@ -44,6 +44,20 @@ tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
 | `/tranche approve 1 3` | Approves pieces 1 and 3 |
 | `/tranche` | Refreshes the plan |
 
+## Make it automatic
+
+```sh
+tranche watch owner/repo
+```
+
+While this is running, Tranche checks the repository every minute. When you open a PR of 300 or more lines, or are asked to review one, it splits it and shares the plan. `--min-lines 500` changes the size.
+
+- It uses your Claude Code login, on your computer, so it stops when your computer sleeps or you close it. It catches up when you start it again.
+- It leaves other people's PRs alone unless they ask you to review. Each teammate can run their own.
+- It skips drafts and PRs that already have a plan.
+
+## New splits
+
 For a new split, run `tranche --replan` with the link, then `tranche share` again. Approvals of unchanged edits are kept.
 
 ## What counts as an approval
@@ -55,7 +69,7 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 
 ## Safety
 
-- Tranche reads the PR's changes but never runs its code.
+- Tranche reads the PR's changes but never runs its code. Splitting sends them to Claude, including when `watch` does it.
 - It needs permission to read code and to comment on pull requests, and nothing else.
 - The plan's wording comes from whoever shared it, and the plan shows their name. Tranche checks the edits itself, so a plan can't hide any.
 - Approvals are stored inside Tranche's comment. Anyone who can edit that comment could change them.
