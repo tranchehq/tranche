@@ -57,7 +57,7 @@ export function factsFor(contents: Map<string, string | null>): Map<string, Fact
     else { const f = jsFacts(p, utf8(s)); cache.set(key(p, s), f); out.set(p, f); }
   }
   if (Object.keys(py).length) {
-    const r: Record<string, Facts> = JSON.parse(execFileSync("python3", ["-I", posix.join(import.meta.dirname, "pyfacts.py")], { input: JSON.stringify(py), maxBuffer: 1 << 28 }).toString());
+    const r: Record<string, Facts> = JSON.parse(execFileSync("python3", ["-I", posix.join(import.meta.dirname, "..", "src", "pyfacts.py")], { input: JSON.stringify(py), maxBuffer: 1 << 28 }).toString());
     for (const [p, f] of Object.entries(r)) { cache.set(key(p, contents.get(p)!), f); out.set(p, f); }
   }
   return out;

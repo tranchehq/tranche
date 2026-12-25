@@ -6,7 +6,8 @@ import type { Step, Unit } from "./units.ts";
 export type Level = "cleared" | "quick" | "normal" | "careful";
 export type Config = { careful?: string[] };
 const CAREFUL = ["(^|/)migrations/", "\\.sql$", "(^|[/_.-])(auth|oauth|authentication|permissions?|billing|payments?|security|secrets?|crypto|encryption)([/_.-]|$)"];
-const TEST = /(^|\/)(tests?|__tests__|fixtures|testutils)\/|\.(test|spec)\.|(^|\/)test[-_]/;
+const TEST = /(^|\/)(tests?|__tests__|fixtures|testutils)\/|\.(test|spec)\.|(^|\/)test[-_]|_test\.go$/;
+export const isTest = (path: string) => TEST.test(path);
 const DOC = /(^|\/)(docs\/.*\.(md|rst|txt)|(README|CHANGELOG|CONTRIBUTING)(\.(md|rst|txt|adoc))?)$/i;
 
 // A workflow edit is sensitive when the workflow can publish or write, or when the edit itself adds access or outside code.

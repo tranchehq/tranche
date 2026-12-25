@@ -27,3 +27,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Install it the way a user would
+        run: |
+          npm install -g --prefix "$RUNNER_TEMP/user" "$(npm pack --silent | tail -1 | sed "s|^|$PWD/|")"
+          "$RUNNER_TEMP/user/bin/tranche" --version
