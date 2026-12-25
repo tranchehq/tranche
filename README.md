@@ -8,22 +8,27 @@ Early prototype. It reads from GitHub and works locally; it never pushes or comm
 
 ## Use
 
-Needs Node 22.18+, Git, Python 3, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), both signed in.
+1. Install [Node](https://nodejs.org) 22.18 or newer, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code). You also need Python 3 for PRs with Python files.
+2. Sign in to both: `gh auth login` and `claude auth login`.
+3. Install Tranche: `npm install -g github:tranchehq/tranche`
+
+Then give it a pull request. If anything is missing, it tells you what to run.
 
 ```sh
-npm install
-node src/cli.ts https://github.com/owner/repo/pull/123
-node src/cli.ts --repo ../my-repo --base main --head my-branch
+tranche https://github.com/owner/repo/pull/123
+tranche --repo ../my-repo --base main --head my-branch
 ```
 
 Approve pieces as you review them, then run the same link again after a push:
 
 ```sh
-node src/cli.ts approve https://github.com/owner/repo/pull/123 1 3
-node src/cli.ts https://github.com/owner/repo/pull/123
+tranche approve https://github.com/owner/repo/pull/123 1 3
+tranche https://github.com/owner/repo/pull/123
 ```
 
-Reports are saved in `reports/`. Each piece also becomes a local branch.
+Splitting a PR sends its changes to Claude through your own Claude Code login, so check that you're allowed to share the code. It uses the Sonnet model unless you set `TRANCHE_MODEL`.
+
+Reports are saved in `~/.tranche/reports/`. Each piece also becomes a local branch.
 
 `--check "npm test"` runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust.
 
@@ -60,13 +65,19 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 - Other languages aren't checked for working after each piece.
 - A new file, or one unbroken edit, can't be divided between pieces.
 - Splits and review levels can vary between runs.
-- Approvals are saved in `reviews/` on your computer. They aren't shared with your team or posted to GitHub.
+- Approvals are saved in `~/.tranche/reviews/` on your computer. They aren't shared with your team or posted to GitHub.
 - "Still approved" doesn't follow indirect links between files, or imports in other languages.
 - Your own tests don't run unless you pass `--check`.
 
 ## Develop
 
 ```sh
+npm install
+node src/cli.ts <PR link>
 npm test
 npm run typecheck
 ```
+
+## License
+
+[MIT](LICENSE)

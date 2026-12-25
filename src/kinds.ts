@@ -7,6 +7,13 @@ const LOCK = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yar
 const SNAPSHOT = /\.(snap|ambr)$/;
 const HEADER = /@generated|code generated .{0,80}do not edit|this file (is|was) (auto-?|automatically )generated/i;
 
+/** Go's own rule: the exact marker on a line by itself, anywhere before the first line of code. */
+function goMarker(src: string): boolean {
+  for (const l of src.split(/\r?\n/)) { if (/^\/\/ Code generated .* DO NOT EDIT\.$/.test(l)) return true; if (l && !l.startsWith("//")) return false; }
+  return false;
+}
+const toolMade = (path: string, src: string) => HEADER.test(src.split("\n", 6).join("\n")) || (path.endsWith(".go") && goMarker(src));
+
 export type Generated = "lockfile" | "snapshot" | "generated";
 
 /** Files a tool wrote. Uses well-known names, then the base's .gitattributes, then a file header the PR didn't add. */
@@ -21,7 +28,7 @@ export function generatedFiles(c: Change): Map<string, Generated> {
     else if (SNAPSHOT.test(f.path)) out.set(f.path, "snapshot");
     else if (["set", "true"].includes(marked.get(f.path) ?? "")) out.set(f.path, "generated");
     else if (!["unset", "false"].includes(marked.get(f.path) ?? "") && f.newMode !== "160000" && f.oldMode !== "160000"
-      && (f.status === "D" ? [f.oldSha] : [f.oldSha, f.newSha]).every((sha) => HEADER.test(utf8(c.blob(sha)).split("\n", 6).join("\n")))) out.set(f.path, "generated");
+      && (f.status === "D" ? [f.oldSha] : [f.oldSha, f.newSha]).every((sha) => toolMade(f.path, utf8(c.blob(sha))))) out.set(f.path, "generated");
   }
   return out;
 }
