@@ -4,72 +4,71 @@ https://github.com/cloudflare/workers-sdk/pull/17742
 
 **+596 -52 in 16 files → 5 pieces**
 
-## 1. Move the output directory check into the shared static module
-
-🟡 Normal review · **22 lines to review**, 14 moved unchanged · 2 files · @ant-approval-bot
-
-Move the Next.js export directory check to static.ts and rename it isStaticOutputDirectory so Angular can reuse it.
-
-**Review:** Check that the moved function body is identical to the removed one and that both Next.js call sites use the new name.
-
-- `packages/autoconfig/src/frameworks/next-static-export.ts`
-- `packages/autoconfig/src/frameworks/static.ts`
-
-Branch: `tranche/workers-sdk-17742/1`
-
-## 2. Patch Netlify build-info to read the Angular skip flag
+## 1. Patch build-info to read the Angular plugin skip from project env
 
 🟡 Normal review · **14 lines to review**, 7 generated · 3 files · @ant-approval-bot
 
-Patch @netlify/build-info so NETLIFY_ANGULAR_PLUGIN_SKIP can be set through the project environment as well as process.env.
+Patch `@netlify/build-info` so the Netlify Angular runtime plugin can be skipped through the project's environment as well as `process.env`.
 
-**Review:** This patches third-party detection code, so check that the fallback to process.env is kept and that the patch still applies where the published package is installed.
+**Review:** This patches a third-party dependency, so check that the patched line matches version 11.3.1, that `this.project.getEnv` exists there, and that the lockfile patch hash matches.
 
 - `patches/@netlify__build-info@11.3.1.patch`
 - `pnpm-lock.yaml`
 - `pnpm-workspace.yaml`
 
+Branch: `tranche/workers-sdk-17742/1`
+
+## 2. Share the static output directory check between frameworks
+
+🟡 Normal review · **22 lines to review**, 14 moved unchanged · 2 files · @ant-approval-bot
+
+Move the Next.js export directory check into `static.ts` as `isStaticOutputDirectory` so Angular can reuse it, without changing its behavior.
+
+**Review:** Check that the moved function body is identical apart from its name and export, and that both Next.js call sites use the new name.
+
+- `packages/autoconfig/src/frameworks/next-static-export.ts`
+- `packages/autoconfig/src/frameworks/static.ts`
+
 Branch: `tranche/workers-sdk-17742/2`
 
-## 3. Let cf support a framework only for detected static sites
+## 3. Let frameworks support cf only for detected static sites
 
-🟡 Normal review · **30 lines to review** · 4 files · @ant-approval-bot
+🟡 Normal review · **36 lines to review** · 5 files · @ant-approval-bot
 
-Add a "static" level of cf support that passes validation only when a static site has been detected, with a matching error message.
+Add a `"static"` level of cf support, pass the detected static site and Worker entry point through, and let a static site supply its own build command.
 
-**Review:** Check that "static" is never treated as full support, especially in the strict === true comparisons, since this gate decides which projects cf may modify.
+**Review:** Check that only `true`, or `"static"` with a detected site, passes validation, and that the static site's build command taking priority does not change other frameworks.
 
 - `packages/autoconfig/src/details/index.ts`
+- `packages/autoconfig/src/frameworks/framework-class.ts`
 - `packages/autoconfig/src/frameworks/index.ts`
 - `packages/autoconfig/src/run.ts`
 - `packages/autoconfig/tests/frameworks/cf-configuration-support.test.ts`
 
 Branch: `tranche/workers-sdk-17742/3`
 
-## 4. Detect client-rendered Angular apps that can deploy as static sites
+## 4. Detect client-rendered Angular apps that cf can serve statically
 
-🔴 Careful review · **458 lines to review** · 6 files · @ant-approval-bot
+🔴 Careful review · **452 lines to review** · 4 files · @ant-approval-bot
 
-Add Angular static site detection, its build command and output directory, and tests, while cf support for Angular stays switched off.
+Add Angular static site detection and configuration, with its tests, while cf setup for Angular stays disabled.
 
-**Review:** Check that SSR, prerendered, multi-project and existing-Worker setups are all rejected, because a false match could replace a server app with static assets; also check the changed build-info environment for cf.
+**Review:** Check that SSR, prerendering, server builds, multi-project workspaces and existing Workers are all rejected, and that the build-info environment override applies only to the cf target (this piece exceeds 300 lines, mostly tests).
 
 - `packages/autoconfig/src/details/framework-detection.ts`
-- `packages/autoconfig/src/details/index.ts`
 - `packages/autoconfig/src/frameworks/all-frameworks.ts`
 - `packages/autoconfig/src/frameworks/angular.ts`
-- `packages/autoconfig/src/frameworks/framework-class.ts`
 - `packages/autoconfig/tests/frameworks/angular.test.ts`
 
 Branch: `tranche/workers-sdk-17742/4`
 
 ## 5. Enable cf setup for client-rendered Angular apps
 
-🔴 Careful review · **89 lines to review** · 4 files · @ant-approval-bot
+🟡 Normal review · **89 lines to review** · 4 files · @ant-approval-bot
 
-Mark Angular as supported by cf for detected static sites, with end-to-end tests and a changeset.
+Mark Angular as supporting cf for static sites, with end-to-end tests and the release note.
 
-**Review:** This turns the feature on for users, so check that setup leaves Angular files unchanged and produces the right deploy script, output directory and single-page application routing.
+**Review:** This turns on writing configuration into users' projects, so check that the deploy script, single-page application routing and unchanged `angular.json` are what users should get.
 
 - `.changeset/quiet-clouds-roll.md`
 - `packages/autoconfig/src/frameworks/all-frameworks.ts`

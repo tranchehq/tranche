@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { problems } from "./check.ts";
-import type { Generated } from "./kinds.ts";
+import { movedLines, type Generated } from "./kinds.ts";
 import { buildStep, type Change, type Step, type Unit } from "./units.ts";
 
 export type Piece = { title: string; purpose: string; risk: string; reason: string; units: string[] };
@@ -29,6 +29,14 @@ const show = (u: Unit, gen?: Generated) => {
   return `[${u.id}] ${gen ? `(${gen}) ` : ""}${u.kind} ${u.oldPath ? u.oldPath + " -> " : ""}${u.path} (+${u.added} -${u.removed})${u.context ? ` in: ${u.context}` : ""}\n${cut.join("\n")}`;
 };
 
+const LIMIT = 300;
+
+/** Lines a person has to read: generated files and exact moves don't count. */
+export function reviewLines(p: Piece, units: Unit[], generated: Map<string, Generated>): number {
+  const us = units.filter((u) => p.units.includes(u.id) && !generated.has(u.path));
+  return us.reduce((a, u) => a + u.added + u.removed, 0) - 2 * movedLines(us).lines;
+}
+
 export const prompt = (title: string, units: Unit[], generated = new Map<string, Generated>()) => `Split one large pull request into an ordered series of smaller ones that are easier to review.
 
 Rules:
@@ -36,8 +44,9 @@ Rules:
 - Pieces land in order. After each one the code must still work: put definitions before the code that uses them, and keep an import with the code that needs it.
 - Group by purpose, not by file. Keep tests with the code they test. Isolate risky changes and pure cleanup.
 - Units marked (lockfile), (snapshot) or (generated) were written by a tool. Keep each with the change that caused it, and don't count its lines.
-- When code moves between places, keep the removal and the matching addition in the same piece. Give a large move its own piece, before any edits to that code.
-- Aim for 2 to 6 pieces, each under about 300 lines where possible. If the change is really one thing, return one piece.
+- When the same code moves between places (nearly identical lines), keep the removal and the matching addition in the same piece. Give a large move its own piece, before any edits to that code.
+- Replacing something with a new version is not a move. When the old and new can exist side by side, add the new one first and remove the old one in a later piece.
+- Aim for 2 to 6 pieces, each under about ${LIMIT} lines where possible. If the change is really one thing, return one piece.
 - title: under 70 characters, plain words. purpose: one sentence.
 - risk: how much damage a mistake here could do to users or data. reason: one specific sentence telling the reviewer what to check.
 
@@ -89,6 +98,20 @@ export async function makePlan(c: Change, title: string, ask: Ask, log: (s: stri
     next = `${first}\n\nYour previous split:\n${JSON.stringify(pieces.map((p) => ({ title: p.title, units: p.units })))}\n\nIt failed these checks. Fix them by moving units, and return the complete split:\n${feedback.slice(0, 50).map((f) => "- " + f).join("\n")}`;
   }
   if (!best) throw new Error("No split covered every change exactly once, so nothing was created.");
+  // One more try at pieces that are too big, unless a single edit makes up nearly all of one.
+  const size = (p: Piece) => reviewLines(p, c.units, generated);
+  const excess = (ps: Piece[]) => ps.reduce((a, p) => a + Math.max(0, size(p) - LIMIT), 0);
+  const big = best.pieces.filter((p) => size(p) > LIMIT && size(p) - Math.max(...c.units.filter((u) => p.units.includes(u.id) && !generated.has(u.path)).map((u) => u.added + u.removed)) >= 50);
+  if (big.length && !best.bad.flat().length) {
+    attempts++;
+    try {
+      const pieces = await ask(`${first}\n\nYour previous split:\n${JSON.stringify(best.pieces)}\n\nThese pieces are too big to review comfortably:\n${big.map((p) => `- "${p.title}": ${size(p)} lines`).join("\n")}\nSplit them further where a part can land first and leave the code working, such as a new helper with its tests, or support for something nothing uses yet. Never split one change just to make it smaller: if a piece can't be divided that way, keep it. Leave the other pieces as they are. Return the complete split.`);
+      if (!coverage(pieces, c.units).length && excess(pieces) < excess(best.pieces)) {
+        const bad = newProblems(c, buildSteps(c, pieces));
+        if (!bad.flat().length) best = { pieces, bad };
+      }
+    } catch (e) { log(`kept the first split: ${(e as Error).message}`); }
+  }
   // Whatever still breaks gets folded into the piece that fixes it.
   let { pieces, bad } = best, merged = 0;
   for (let i = bad.findIndex((b) => b.length); i >= 0 && i < pieces.length - 1; i = bad.findIndex((b) => b.length)) {
