@@ -5,14 +5,12 @@
   "description": "Review big AI-written pull requests piece by piece, then re-review only what changed",
   "type": "module",
   "bin": {
-    "tranche": "dist/cli.js"
+    "tranche": "bin/tranche.js"
   },
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "prepare": "npm run build",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc"
   },
@@ -24,8 +22,8 @@
   },
   "license": "MIT",
   "files": [
-    "dist",
-    "src/pyfacts.py"
+    "bin",
+    "src"
   ],
   "repository": {
     "type": "git",
