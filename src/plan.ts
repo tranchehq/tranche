@@ -11,14 +11,17 @@ export type Plan = { pieces: Piece[]; steps: Step[]; merged: number; attempts: n
 const str = { type: "string" };
 const SCHEMA = { type: "object", required: ["pieces"], properties: { pieces: { type: "array", minItems: 1, items: { type: "object", required: ["title", "purpose", "risk", "reason", "units"], properties: { title: str, purpose: str, risk: { enum: ["low", "medium", "high"] }, reason: str, units: { type: "array", items: str } } } } } };
 
+/** What this run cost at API prices, as Claude Code reports it. */
+export const spent = { usd: 0 };
+
 /** Runs the local Claude Code CLI with no tools, so text inside a PR can't make it do anything. */
 export const askClaude: Ask = (prompt) => new Promise((ok, fail) => {
-  const args = ["-p", "--model", process.env.TRANCHE_MODEL ?? "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(SCHEMA)];
+  const args = ["-p", "--model", process.env.TRANCHE_MODEL || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(SCHEMA)];
   const p = spawn("claude", args, { cwd: tmpdir(), timeout: 300_000 });
   let out = "", err = "";
   p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (err += d)); p.on("error", fail);
   p.on("close", () => {
-    try { const r = JSON.parse(out); if (!r.structured_output) throw new Error(r.result); ok(r.structured_output.pieces); }
+    try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output) throw new Error(r.result); ok(r.structured_output.pieces); }
     catch (e) { fail(new Error(`Claude returned no plan: ${(e as Error).message} ${err.slice(0, 300)}`)); }
   });
   p.stdin.end(prompt);

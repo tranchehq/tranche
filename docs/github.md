@@ -1,0 +1,78 @@
+# Use Tranche with your team
+
+One person splits the PR on their computer. The rest happens on the pull request: teammates approve pieces by commenting, and Tranche updates the plan after every push.
+
+GitHub never needs a Claude login or API key. Claude is only used for the first split, through the Claude Code login of whoever makes it.
+
+## Set it up
+
+Add this file as `.github/workflows/tranche.yml` on your default branch:
+
+```yaml
+name: Tranche
+
+on:
+  pull_request:
+    types: [synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review-plan:
+    if: github.event_name == 'pull_request' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/tranche'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: tranche-${{ github.event.pull_request.number || github.event.issue.number }}
+    steps:
+      - uses: tranchehq/tranche@main
+```
+
+## Use it
+
+```sh
+tranche https://github.com/owner/repo/pull/123        # split it and read the plan
+tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
+```
+
+| Comment on the PR | What it does |
+| --- | --- |
+| `/tranche approve 1 3` | Approves pieces 1 and 3 |
+| `/tranche` | Refreshes the plan |
+
+## Make it automatic
+
+```sh
+tranche watch owner/repo
+```
+
+While this is running, Tranche checks the repository every minute. When you open a PR of 300 or more lines, or are asked to review one, it splits it and shares the plan. `--min-lines 500` changes the size.
+
+- It uses your Claude Code login, on your computer, so it stops when your computer sleeps or you close it. It catches up when you start it again.
+- It leaves other people's PRs alone unless they ask you to review. Each teammate can run their own.
+- It skips drafts and PRs that already have a plan.
+
+## New splits
+
+For a new split, run `tranche --replan` with the link, then `tranche share` again. Approvals of unchanged edits are kept.
+
+## What counts as an approval
+
+- Only people with write access can share a plan or approve, and nobody can approve their own PR.
+- An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
+- Edited comments don't count.
+- It doesn't replace GitHub's own approval, and it doesn't block merging.
+
+## Safety
+
+- Tranche reads the PR's changes but never runs its code. Splitting sends them to Claude, including when `watch` does it.
+- It needs permission to read code and to comment on pull requests, and nothing else.
+- The plan's wording comes from whoever shared it, and the plan shows their name. Tranche checks the edits itself, so a plan can't hide any.
+- Approvals are stored inside Tranche's comment. Anyone who can edit that comment could change them.
+- PRs from forks don't update by themselves after a push. Comment `/tranche` to refresh them.
+
+`tranche.json` is read from the branch the PR merges into, so a PR can't change its own rules.

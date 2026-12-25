@@ -1,0 +1,25 @@
+name: Tranche
+
+on:
+  pull_request:
+    types: [synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review-plan:
+    if: github.event_name == 'pull_request' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/tranche'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: tranche-${{ github.event.pull_request.number || github.event.issue.number }}
+    steps:
+      # Other repositories use tranchehq/tranche@main and don't need a checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
