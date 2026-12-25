@@ -22,7 +22,7 @@ const PROJECTS: Record<string, Project> = {
     },
   },
   Rust: {
-    needs: "rustc --version", build: "rustc --edition 2021 --crate-type lib -A warnings --emit metadata -o /dev/null src/lib.rs",
+    needs: "rustc --version", build: "rustc --edition 2021 --crate-type lib -A warnings --emit metadata -o out.rmeta src/lib.rs",
     extra: { "src/keep.rs": "pub fn keep() -> u8 { 1 }\n" },
     files: {
       "src/lib.rs": ["mod keep;\nmod shape;\nmod user;\n", "mod keep;\nmod shape;\nmod user;\nmod extra;\n"],
@@ -84,10 +84,10 @@ const has = (cmd: string) => spawnSync(cmd, { shell: true, stdio: "ignore" }).st
 
 for (const [name, p] of Object.entries(PROJECTS)) test(`${name}: the check agrees with the real compiler on every mix of old and new files`, async (t) => {
   const paths = Object.keys(p.files), side = (i: 0 | 1) => new Map(paths.map((f) => [f, p.files[f][i]]));
-  const find = gapFinder(side(0), side(1)), real = has(p.needs);
-  // On our own CI every toolchain is there, so a missing one is a mistake and not a reason to skip.
+  const find = gapFinder(side(0), side(1)), real = (!process.env.CI || !!process.env.TRANCHE_ALL_LANGS) && has(p.needs);
+  // The CI job for languages has every toolchain, so a missing one is a mistake and not a reason to skip.
   assert.ok(real || !process.env.TRANCHE_ALL_LANGS, `${name} isn't installed`);
-  if (!real) t.diagnostic(`${name} isn't installed here, so only the two ends were checked`);
+  if (!real) t.diagnostic(`${name} wasn't compiled here, so only the check itself ran`);
   assert.deepEqual([...find(side(0))], []); assert.deepEqual([...find(side(1))], []);
   let broken = 0;
   for (let mix = 0; mix < 2 ** paths.length; mix++) {
