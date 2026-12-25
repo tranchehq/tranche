@@ -32,9 +32,9 @@ Review levels:
 - **Cleared**: code proves that nothing but comments, formatting or docs changed. Works for Python, JavaScript, TypeScript, Rust and Go. Claude can't clear anything. This is rare in real PRs.
 - **Quick look**: only new tests, only generated files, only doc comments, or code moved without edits.
 - **Normal review**
-- **Careful review**: a sensitive path, a workflow that can publish or use secrets, or a high risk according to Claude.
+- **Careful review**: a sensitive path, a workflow that can write, publish or use secrets, a changed workflow command, or a high risk according to Claude.
 
-Lockfiles, snapshots and generated files aren't counted as lines to review. Moved lines aren't either, but only if they're exact copies.
+Lockfiles, snapshots and generated files aren't counted as lines to review. Moved lines aren't either, but only if they're exact copies moved between files.
 
 ## Limits
 

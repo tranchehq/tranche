@@ -66,7 +66,7 @@ export function factsFor(contents: Map<string, string | null>): Map<string, Fact
 const stem = (p: string) => p.replace(/\.(d\.ts|[a-z]+)$/, "").replace(/\/(index|__init__)$/, "");
 
 /** Which touched file an import points at. Untouched files can't break, so they are ignored. */
-function resolve(from: string, level: number, mod: string, touched: string[]): string | undefined {
+export function resolve(from: string,level: number, mod: string, touched: string[]): string | undefined {
   if (from.endsWith(".py")) {
     const rel = mod.replaceAll(".", "/");
     if (level) { let d = posix.dirname(from); for (let i = 1; i < level; i++) d = posix.dirname(d); const t = posix.join(d, rel); return touched.find((p) => p.endsWith(".py") && stem(p) === t); }
@@ -114,9 +114,22 @@ export function basicCheckLines(paths: string[]): string[] {
   ];
 }
 
-/** Same code, though documentation comments may differ. */
+/** The code without documentation comments, and the code blocks in Rust doc comments, which run as tests. */
+function splitDocs(path: string, src: string): { plain: string | null; tests: string } {
+  const docs: string[][] = [];
+  const plain = codeOnly(path, src, true, docs);
+  const tests = docs.flatMap((item) => {
+    const text = item.flatMap((c) => c.split("\n")).map((l) => l.replace(/^\s*(\/\/[\/!]|\/\*[*!]|\*(?!\/))/, ""));
+    // Fences can sit in lists or quotes and hold shorter fences, so an item with any fence counts whole.
+    return text.some((l) => /```|~~~/.test(l)) ? text : text.filter((l) => /^( {4}|\t)/.test(l));
+  }).join("\n");
+  return { plain, tests };
+}
+
+/** Same code, though documentation comments may differ. Code blocks inside them count as code. */
 export function sameButDocs(path: string, a: string | null, b: string | null): boolean {
   if (sameProgram(path, a, b)) return true;
-  const plain = a === null || b === null ? null : codeOnly(path, a, true);
-  return plain !== null && plain === codeOnly(path, b!, true);
+  if (a === null || b === null) return false;
+  const x = splitDocs(path, a), y = splitDocs(path, b);
+  return x.plain !== null && x.plain === y.plain && x.tests === y.tests;
 }

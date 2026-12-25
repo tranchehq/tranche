@@ -67,7 +67,7 @@ async function main() {
   const rows = plan.pieces.map((p, i) => {
     const us = c.units.filter((u) => p.units.includes(u.id)), paths = [...new Set(us.map((u) => u.path))];
     const verdict = judge(i ? plan.steps[i - 1] : empty, plan.steps[i], p, { units: us, generated, cfg });
-    const gen = size(us.filter((u) => generated.has(u.path))), written = size(us.filter((u) => !generated.has(u.path)));
+    const total = size(us), gen = size(us.filter((u) => generated.has(u.path)));
     const moved = movedLines(us.filter((u) => !generated.has(u.path))).lines;
     parent = git(c.repo, ["commit-tree", plan.steps[i].tree, "-p", parent], latin1(`${p.title}\n\n${p.purpose}\n`)).trim();
     const branch = `tranche/${src.label}/${i + 1}`;
@@ -81,7 +81,7 @@ async function main() {
       try { check = spawnSync(v.check, { cwd: dir, shell: true, stdio: "ignore", timeout: 900_000 }).status === 0 ? "passed" : "FAILED"; }
       finally { git(c.repo, ["worktree", "remove", "--force", dir]); }
     }
-    return { ...p, ...verdict, ...size(us), generated: gen.add + gen.del, moved, toReview: written.add + written.del - 2 * moved, paths, branch, commit: parent, check, owners: [...tally].sort((a, b) => b[1] - a[1]).map(([o]) => o) };
+    return { ...p, ...verdict, ...total, generated: gen.add + gen.del, moved, toReview: total.add + total.del - gen.add - gen.del - 2 * moved, paths, branch, commit: parent, check, owners: [...tally].sort((a, b) => b[1] - a[1]).map(([o]) => o) };
   });
 
   const md = [

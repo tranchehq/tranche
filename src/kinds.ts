@@ -1,17 +1,19 @@
+import { posix } from "node:path";
+import { resolve } from "./check.ts";
 import { git, utf8 } from "./git.ts";
 import type { Change, Unit } from "./units.ts";
 
 const LOCK = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock|Gemfile\.lock|composer\.lock)$/;
-const SNAPSHOT = /\.(snap|ambr)$|(^|\/)__snapshots__\//;
+const SNAPSHOT = /\.(snap|ambr)$/;
 const HEADER = /@generated|code generated .{0,80}do not edit|this file (is|was) (auto-?|automatically )generated/i;
 
 export type Generated = "lockfile" | "snapshot" | "generated";
 
-/** Files a tool wrote. Uses the repo's own .gitattributes, then well-known names, then the file header. */
+/** Files a tool wrote. Uses well-known names, then the base's .gitattributes, then a file header the PR didn't add. */
 export function generatedFiles(c: Change): Map<string, Generated> {
   const out = new Map<string, Generated>(), marked = new Map<string, string>();
   try {
-    const raw = git(c.repo, ["check-attr", `--source=${c.head}`, "-z", "linguist-generated", "--", ...c.files.map((f) => f.path)]).split("\0");
+    const raw = git(c.repo, ["check-attr", `--source=${c.base}`, "-z", "linguist-generated", "--", ...c.files.map((f) => f.path)]).split("\0");
     for (let i = 0; i + 2 < raw.length; i += 3) marked.set(raw[i], raw[i + 2]);
   } catch { /* older git: fall back to names and headers */ }
   for (const f of c.files) {
@@ -19,37 +21,110 @@ export function generatedFiles(c: Change): Map<string, Generated> {
     else if (SNAPSHOT.test(f.path)) out.set(f.path, "snapshot");
     else if (["set", "true"].includes(marked.get(f.path) ?? "")) out.set(f.path, "generated");
     else if (!["unset", "false"].includes(marked.get(f.path) ?? "") && f.newMode !== "160000" && f.oldMode !== "160000"
-      && HEADER.test(utf8(c.blob(f.status === "D" ? f.oldSha : f.newSha)).split("\n", 6).join("\n"))) out.set(f.path, "generated");
+      && (f.status === "D" ? [f.oldSha] : [f.oldSha, f.newSha]).every((sha) => HEADER.test(utf8(c.blob(sha)).split("\n", 6).join("\n")))) out.set(f.path, "generated");
   }
   return out;
 }
 
-const norm = (s: string) => s.trim();
+// Indentation changes what these mean, so a re-indented block is an edit.
+const INDENTED = /\.(pyi?|ya?ml)$/;
 const real = (s: string) => /\w/.test(s);
-const IMPORT = /^(import\b|from\s+\S+\s+import\b|export\s+(\*|\{.*\})\s+from\b|use\s|#include\b)/;
+// Whole lines only: a plain named import with nothing after it. Side-effect imports don't match.
+const IMPORT = /^(import\s+(type\s+)?([\w$]+|([\w$]+\s*,\s*)?\{[\w$\s,]*\}|\*\s+as\s+[\w$]+)\s+from\s+(["'])[^"']+\5;?|export\s+(type\s+)?(\*|\{[\w$\s,]*\})\s+from\s+(["'])[^"']+\8;?|from\s+[\w.]+\s+import\s+\w+(\s+as\s+\w+)?(\s*,\s*\w+(\s+as\s+\w+)?)*|(pub\s+)?use\s+[\w:{}\s,]+;|#include\s*(<[^<>]+>|"[^"]+"))$/;
+const CLOSER = /^[\])}]+[;,]?$/;
+// A name defined at the top level: the line must not be indented.
+const DEF = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|class|function\*?|const|let|var|interface|type|enum)[\s*]+([\w$]+)|^([\w$]+)\s*(?::[^=]*)?=(?!=)/;
+
+type Import = { kind: string; mod: string; name: string; local: string };
+type Block = { from: string; to: string; defines: Set<string>; uses: Set<string> };
+type Imports = Map<string, Record<"-" | "+", Import[]>>;
+
+/** One entry per imported name. Rust `use` and `#include` are kept as whole lines. */
+function imported(line: string): Import[] {
+  const whole = [{ kind: "", mod: line, name: "", local: "" }];
+  const py = line.match(/^from\s+([\w.]+)\s+import\s+(.+)$/), js = line.match(/^(import|export)(\s+type)?\s+(.+?)\s*\bfrom\s+["']([^"']+)["'];?$/);
+  if (!py && !js) return whole;
+  const kind = js ? js[1] + (js[2] ? " type" : "") : "from", mod = js ? js[4] : py![1], clause = js ? js[3] : py![2];
+  const outside = js ? clause.replace(/\{[^}]*\}/, "") : "", inside = js ? clause.match(/\{([^}]*)\}/)?.[1] ?? "" : clause;
+  const each = (s: string) => s.split(",").map((n) => n.trim()).filter(Boolean);
+  const entry = (s: string, isDefault: boolean) => {
+    const [name, local = name] = s.split(/\s+as\s+/);
+    return { kind, mod, name: isDefault && name !== "*" ? "default" : name, local };
+  };
+  const out = [...each(outside).map((s) => entry(s, true)), ...each(inside).map((s) => entry(s, false))];
+  return out.length ? out : whole;
+}
+
+/** How many import changes are not explained by the moved blocks. */
+function strayImports(imports: Imports, blocks: Block[], paths: string[]): number {
+  const key = (i: Import) => [i.kind, i.mod, i.name, i.local].join(" ");
+  // A name that is both removed and added in one file only had its line rewritten.
+  for (const c of imports.values()) c["-"] = c["-"].filter((old) => {
+    const at = c["+"].findIndex((i) => key(i) === key(old));
+    if (at >= 0) c["+"].splice(at, 1);
+    return at < 0;
+  });
+  const target = (from: string, i: Import) => {
+    if (!i.kind || (!from.endsWith(".py") && !i.mod.startsWith("."))) return undefined;
+    const level = from.endsWith(".py") ? i.mod.match(/^\.*/)![0].length : 0;
+    return resolve(from, level, level ? i.mod.slice(level) : i.mod, paths);
+  };
+  const explained = (path: string, sign: "-" | "+", i: Import) => blocks.some((b) => {
+    const other = sign === "+" ? "-" : "+", [here, there] = sign === "+" ? [b.to, b.from] : [b.from, b.to];
+    // A moved name: the file it left imports it back, or an importer now points at its new home.
+    const repointed = () => !!imports.get(path)?.[other].some((o) => o.name === i.name && o.local === i.local && target(path, o) === there);
+    if (b.defines.has(i.name) && target(path, i) === here && ((i.name === i.local && path === (sign === "+" ? b.from : b.to)) || repointed())) return true;
+    // Moved code still needs something that stayed behind.
+    if (sign === "+" && path === b.to && target(path, i) === b.from && i.name === i.local && b.uses.has(i.local)) return true;
+    // An import the moved code took with it. A relative one only means the same in the same folder.
+    const relative = !i.kind || i.mod.startsWith(".");
+    return path === here && (!i.local || b.uses.has(i.local))
+      && (!relative || posix.dirname(b.from) === posix.dirname(b.to))
+      && !!imports.get(there)?.[other].some((o) => key(o) === key(i));
+  });
+  let stray = 0;
+  for (const [path, c] of imports) for (const sign of ["-", "+"] as const) stray += c[sign].filter((i) => !explained(path, sign, i)).length;
+  return stray;
+}
 
 export type Moved = { lines: number; rest: number };
 
-/** Added lines that are an exact copy (ignoring indentation) of a block removed in the same piece. Blocks need 4+ real lines. */
+/** Added lines that are an exact copy of a block removed from another file in the same piece. Blocks need 4+ real lines. */
 export function movedLines(units: Unit[]): Moved {
-  const side = (sign: string) => units.map((u) => u.text.split("\n").filter((l) => l.startsWith(sign)).map((l) => norm(l.slice(1))));
-  const gone = side("-"), added = side("+"), used = gone.map((g) => g.map(() => false)), at = new Map<string, [number, number][]>();
-  gone.forEach((g, i) => g.forEach((l, j) => { if (real(l)) at.set(l, [...(at.get(l) ?? []), [i, j]]); }));
+  const raw = (sign: string) => units.map((u) => u.text.split("\n").filter((l) => l.startsWith(sign)).map((l) => l.slice(1)));
+  const side = (all: string[][]) => all.map((ls, i) => ls.map((l) => (INDENTED.test(units[i].path) ? l.trimEnd() : l.trim())));
+  const whole = raw("+"), gone = side(raw("-")), added = side(whole), took = added.map((a) => a.map(() => false)), blocks: Block[] = [], moving = new Set<number>(), used = gone.map((g) => g.map(() => false)), at = new Map<string, [number, number][]>();
+  gone.forEach((g, i) => g.forEach((l, j) => { if (l) at.set(l, [...(at.get(l) ?? []), [i, j]]); }));
   let moved = 0, rest = 0;
-  for (const a of added) {
+  for (const [to, a] of added.entries()) {
     for (let k = 0; k < a.length; ) {
       let best = 0, where: [number, number] = [0, 0];
       for (const [i, j] of at.get(a[k]) ?? []) {
+        if (units[i].path === units[to].path) continue; // reordering within a file can change behaviour
         let n = 0;
         while (k + n < a.length && j + n < gone[i].length && !used[i][j + n] && a[k + n] === gone[i][j + n]) n++;
         if (n > best) { best = n; where = [i, j]; }
       }
       if (a.slice(k, k + best).filter(real).length >= 4) {
-        for (let n = 0; n < best; n++) used[where[0]][where[1] + n] = true;
+        for (let n = 0; n < best; n++) used[where[0]][where[1] + n] = took[to][k + n] = true;
+        const defines = whole[to].slice(k, k + best).flatMap((l) => l.match(DEF)?.slice(1).find(Boolean) ?? []);
+        blocks.push({ from: units[where[0]].path, to: units[to].path, defines: new Set(defines), uses: new Set(a.slice(k, k + best).join("\n").match(/[\w$]+/g)) });
+        moving.add(where[0]).add(to);
         moved += best; k += best;
-      } else { if (real(a[k]) && !IMPORT.test(a[k])) rest++; k++; }
+      } else k++;
     }
   }
-  gone.forEach((g, i) => g.forEach((l, j) => { if (!used[i][j] && real(l) && !IMPORT.test(l)) rest++; }));
+  const imports: Imports = new Map();
+  for (const [sign, all, done] of [["-", gone, used], ["+", added, took]] as const) all.forEach((ls, i) => ls.forEach((l, j) => {
+    const t = l.trim();
+    if (done[i][j] || !t) return;
+    if (IMPORT.test(t)) {
+      const c = imports.get(units[i].path) ?? { "-": [], "+": [] };
+      c[sign].push(...imported(t));
+      imports.set(units[i].path, c);
+    // A closer beside moved code is left over from the move. Anywhere else it can pull a statement into another block.
+    } else if (!CLOSER.test(t) || !moving.has(i)) rest++;
+  }));
+  rest += strayImports(imports, blocks, [...new Set(units.map((u) => u.path))]);
   return { lines: moved, rest };
 }
