@@ -57,7 +57,7 @@ export function regroup(c: Change, r: Review): Piece[] {
     if (i === undefined) extra.push(id); else into[i].push(id);
   }
   const kept = r.pieces.map(({ edits: _, ...p }, i): Piece => ({ ...p, units: into[i] })).filter((p) => p.units.length);
-  return extra.length ? [...kept, { title: "Added since this PR was split", purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: "Nothing here has been described or rated yet, so read it in full.", units: extra }] : kept;
+  return extra.length ? [...kept, { title: "Added since this PR was split", purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: "Nobody has described or rated these files yet, so read them in full.", units: extra }] : kept;
 }
 
 export type Status = {
@@ -76,7 +76,7 @@ function changedPaths(c: Change, old: string): string[] | null {
 
 export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Approval[]): { pieces: Status[]; gone: string[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
-  const facts = factsFor(contents), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p)}\``).join(", ");
+  const facts = factsFor(contents), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
   const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), diffs = new Map<string, Map<string, string[]> | null>();
   /** What differs from the approved file, shared out among its unapproved edits. Null unless every edit in it was approved together. */
   const compare = (path: string): Map<string, string[]> | null => {
@@ -129,9 +129,9 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
 export function describe(s: Status): string[] {
   if (s.state === "unreviewed") return ["⚪ **Not reviewed yet**", ""];
   if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it changed.`, ""];
-  if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when you approved them, but ${s.notes.join(" and ")}.`, ""];
+  if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.`, ""];
   const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.unit.newStart}\n${f.text.trimEnd()}`).join("\n\n").split("\n"), cut = text.length > 80;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
   const n = s.fresh.reduce((a, f) => a + f.lines, 0);
-  return [`🔁 **Changed since you approved it: ${n} line${n === 1 ? "" : "s"} to read**`, "", fence + "diff", ...text.slice(0, 80), ...(cut ? [`... ${text.length - 80} more lines on the branch`] : []), fence, ""];
+  return [`🔁 **Changed since it was approved: ${n} line${n === 1 ? "" : "s"} to read**`, "", fence + "diff", ...text.slice(0, 80), ...(cut ? [`... ${text.length - 80} more lines on the branch`] : []), fence, ""];
 }

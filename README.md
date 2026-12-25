@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="#get-started">Get started</a> ·
+  <a href="docs/github.md">For teams</a> ·
   <a href="examples/README.md">Examples</a> ·
   <a href="docs/how-it-works.md">How it works</a>
 </p>
@@ -23,9 +24,18 @@
 - **Proves nothing was lost:** together, the pieces match the original PR exactly
 - **Remembers your approvals,** and shows which ones still count after a push
 
-Tranche is an early prototype. It runs on your computer and never pushes or comments on GitHub.
+Tranche is an early prototype. Use it [on GitHub with your team](#use-it-with-your-team), or [on your own computer](#get-started).
+
+## Use it with your team
+
+Add Tranche to a repository and it comments a review plan on every big pull request. Teammates approve pieces by replying `/tranche approve 1 3`, and everyone sees what's left.
+
+It runs as a GitHub Action with your own Claude API key, so there's no server or new account. [Set it up](docs/github.md).
 
 ## Get started
+
+On your own computer, nothing is posted to GitHub.
+
 
 You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
 
@@ -63,7 +73,7 @@ tranche https://github.com/owner/repo/pull/123
 
 ## Good to know
 
-- Approvals are saved on your computer. Your team can't see them yet.
+- On your own computer, approvals are only visible to you. On GitHub, your whole team sees them.
 - Tranche follows imports only in Python, JavaScript and TypeScript, one level deep.
 - It doesn't run the project's tests unless you ask it to.
 - Some pieces are still big, usually because of one large test file.
