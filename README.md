@@ -22,7 +22,7 @@
 - **Splits a huge PR** into smaller pieces, in the order you should review them
 - **Tells you what to check** in each piece, and how careful to be
 - **Proves nothing was lost:** together, the pieces match the original PR exactly
-- **Remembers your approvals,** and shows which ones still count after a push
+- **Remembers what you've read,** approved or not, so after a push you only read what's new
 
 Tranche is an early prototype. Use it [on GitHub with your team](#use-it-with-your-team), or [on your own computer](#get-started).
 
@@ -40,7 +40,7 @@ Or let it do that by itself for big PRs you open or are asked to review:
 tranche watch owner/repo
 ```
 
-Teammates approve pieces by commenting `/tranche approve 1 3`, and Tranche updates the plan after every push. There's no server, API key or new account. [Set it up](docs/github.md).
+Teammates approve pieces by commenting `/tranche approve 1 3`, or ask for changes with `/tranche changes 2: why`. Tranche updates the plan after every push. There's no server, API key or new account. [Set it up](docs/github.md).
 
 ## Get started
 
@@ -59,11 +59,15 @@ npm install -g github:tranchehq/tranche
 tranche https://github.com/owner/repo/pull/123
 ```
 
-**2. Approve the pieces you've reviewed**
+**2. Read each piece, then approve it or ask for changes**
 
 ```sh
+tranche show https://github.com/owner/repo/pull/123 1
 tranche approve https://github.com/owner/repo/pull/123 1 3
+tranche changes https://github.com/owner/repo/pull/123 2 --note "max_length is skipped"
 ```
+
+Reviewing a local branch? Use `--repo . --head my-branch` in place of the link, plus `--base main` when you split it.
 
 **3. After another push, run it again**
 
@@ -75,8 +79,9 @@ tranche https://github.com/owner/repo/pull/123
 | --- | --- |
 | ✅ Still approved | The piece, its files and the files it directly imports are unchanged |
 | 🟠 Check again | The piece is the same, but code connected to it changed |
-| 🔁 Changed | You only see what differs from the version you approved |
-| ⚪ Not reviewed yet | You haven't approved it |
+| 🔁 Changed | You only see what differs from the version you last read |
+| 🔴 Needs changes | You asked for changes, and it hasn't changed yet |
+| ⚪ Not reviewed yet | You haven't approved it or asked for changes |
 
 > [!IMPORTANT]
 > Splitting a PR sends its changes to Claude through your own Claude Code login. Check that you're allowed to share the code.

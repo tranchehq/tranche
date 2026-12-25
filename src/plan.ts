@@ -5,7 +5,8 @@ import { movedLines, type Generated } from "./kinds.ts";
 import { gapFinder, prepare } from "./langs.ts";
 import { buildStep, type Change, type Step, type Unit } from "./units.ts";
 
-export type Piece = { title: string; purpose: string; risk: string; reason: string; units: string[] };
+export type Piece = { title: string; purpose: string; risk: string; reason: string; units: string[];
+  /** Which edits the advice was written about. Missing on a new split. */ about?: string };
 export type Ask = (prompt: string) => Promise<Piece[]>;
 export type Plan = { pieces: Piece[]; steps: Step[]; merged: number; attempts: number };
 
@@ -127,7 +128,7 @@ export function settle(c: Change, pieces: Piece[], attempts: number, bad = newPr
   for (let i = bad.findIndex((b) => b.length); i >= 0 && i < pieces.length - 1; i = bad.findIndex((b) => b.length)) {
     const [a, b] = [pieces[i], pieces[i + 1]], rank = ["low", "medium", "high"];
     const risk = rank[Math.max(rank.indexOf(a.risk), rank.indexOf(b.risk))];
-    pieces = pieces.toSpliced(i, 2, { title: `${a.title} + ${b.title}`, purpose: `${a.purpose} ${b.purpose}`, risk, reason: `${a.reason} ${b.reason}`, units: [...a.units, ...b.units] });
+    pieces = pieces.toSpliced(i, 2, { title: `${a.title} + ${b.title}`, purpose: `${a.purpose} ${b.purpose}`, risk, reason: `${a.reason} ${b.reason}`, units: [...a.units, ...b.units], ...(a.about || b.about ? { about: "joined" } : {}) });
     merged++; bad = newProblems(c, buildSteps(c, pieces));
   }
   return { pieces, steps: buildSteps(c, pieces), merged, attempts };

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { main as actionMain, planComment } from "./action.ts";
-import { git } from "./git.ts";
+import { git, utf8 } from "./git.ts";
 import { spent } from "./plan.ts";
-import { analyze, fetchPr, parsePr } from "./report.ts";
+import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
 import { approve, load, save, snapshot } from "./review.ts";
 import type { Config } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
@@ -15,17 +15,21 @@ import { hub, look } from "./watch.ts";
 
 const USAGE = `tranche <github PR link>
 tranche --repo <path> --base <ref> --head <branch>
+tranche show <github PR link> <piece number>       the code in one piece
 tranche approve <github PR link> <piece numbers>
+tranche changes <github PR link> <piece numbers>   ask for changes, so the next push shows only what's new
 tranche share <github PR link>   comment the split on the PR, so your team can approve it there
-tranche approve --repo <path> --head <branch> <piece numbers>
+For a local branch, use --repo <path> --head <branch> in place of the link.
 
 tranche watch <owner/repo>       do both by itself for big PRs you open or are asked to review
 
+  --note "<why>"        for changes: what needs to change
   --min-lines 300       for watch: skip smaller PRs
   --version
   --replan              ask Claude for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
 Only share and watch post anything to GitHub.`;
+const quote = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
 const log = (s: string) => console.error("  " + s);
 /** Approvals live here, on this machine only. */
 const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g, "_") + ".json");
@@ -65,17 +69,24 @@ async function watch(repo: string, minLines: number) {
 }
 
 async function main() {
-  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, help: { type: "boolean" } } });
+  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, help: { type: "boolean" } } });
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
-  if (positionals[0] === "approve") {
+  if (["approve", "changes", "show"].includes(positionals[0])) {
+    const doing = positionals[0];
     const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).map(Number);
     if (!link && !(v.repo && v.head)) throw new Error(USAGE);
     const file = reviewFile(link ? prKey(link) : localKey(v.repo!, v.head!)), saved = load(file);
     if (!saved) throw new Error("Make a report for this PR first, so there is something to approve.");
+    if (doing === "show") {
+      const n = numbers[0], commit = saved.commits?.[n - 1];
+      if (numbers.length !== 1 || !commit) throw new Error(saved.commits ? `Choose one piece from 1 to ${saved.commits.length}.` : "Make the report again first, then try this.");
+      process.exitCode = spawnSync("git", ["-C", link ? repoFor(link) : v.repo!, "diff", `${commit}^`, commit], { stdio: "inherit" }).status ?? 1;
+      return;
+    }
     let by = "you"; try { by = execFileSync("git", ["config", "user.name"]).toString().trim() || by; } catch { /* no name set */ }
-    save(file, approve(saved, numbers, by, new Date().toISOString()));
-    return console.log(`Approved ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
+    save(file, approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined));
+    return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
   if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300));
@@ -86,7 +97,10 @@ async function main() {
   log("reading the change");
   const src = positionals[0] ? fetchPr(positionals[0]) : (() => {
     const head = git(v.repo!, ["rev-parse", `${v.head}^{commit}`]).trim();
-    return { repo: v.repo!, base: git(v.repo!, ["merge-base", v.base!, head]).trim(), head, title: git(v.repo!, ["log", "-1", "--format=%s", head]).trim(), label: "local-" + head.slice(0, 8) };
+    const base = git(v.repo!, ["merge-base", v.base!, head]).trim(), name = "local-" + v.head!.replace(/[^\w.-]+/g, "-");
+    // The first commit says what a branch is for. The last one is often just "fix review comments".
+    const title = utf8(git(v.repo!, ["log", "--reverse", "--first-parent", "--format=%s", `${base}..${head}`]).split("\n")[0]) || v.head!;
+    return { repo: v.repo!, base, head, title, label: `${name}-${head.slice(0, 8)}`, from: `--repo ${quote(v.repo!)} --head ${quote(v.head!)}`, replaces: new RegExp(`^tranche/${name.replaceAll(".", "\\.")}-[0-9a-f]{8}/\\d+$`) };
   })();
   const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
   const cfgPath = join(process.cwd(), "tranche.json");
@@ -98,9 +112,10 @@ async function main() {
   writeFileSync(file + ".json", JSON.stringify({ source: src, attempts: plan.attempts, merged: plan.merged, seconds: (Date.now() - t0) / 1000, pieces: rows }, null, 2));
   // Keep this version so a later push can be compared with it, even after a force-push.
   git(c.repo, ["update-ref", `refs/tranche/seen/${c.head}`, c.head]);
-  save(saved, snapshot(c, plan.pieces, approvals));
+  save(saved, { ...snapshot(c, plan.pieces, approvals), commits: rows.map((r) => r.commit) });
   console.log(md);
-  log(`to approve pieces: tranche approve ${positionals[0] ?? `--repo ${v.repo} --head ${v.head}`} 1 2`);
-  log(`${plan.attempts} planning attempt(s), ${Math.round((Date.now() - t0) / 1000)}s${spent.usd ? `, about $${spent.usd.toFixed(2)} at API prices` : ""}. Saved ${file}.md; branches are in ${c.repo}`);
+  const at = positionals[0] ?? src.from, open = rows.flatMap((r, i) => (["approved", "waiting"].includes(r.review?.state ?? "") ? [] : [i + 1]));
+  if (open.length) log(`once you've read a piece: tranche approve ${at} ${open[0]}\n  if it isn't right:         tranche changes ${at} ${open[0]} --note "what to fix"`);
+  log(`${plan.attempts} planning attempt(s), ${Math.round((Date.now() - t0) / 1000)}s${spent.usd ? `, about $${spent.usd.toFixed(2)} at API prices` : ""}. Saved ${file}.md; each piece is also a branch in ${resolve(c.repo)}`);
 }
 main().catch((e) => { console.error("tranche: " + (e as Error).message); process.exitCode = 1; });

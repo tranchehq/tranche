@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { git } from "../src/git.ts";
 import type { Piece } from "../src/plan.ts";
-import { approve, edits, regroup, snapshot, statuses } from "../src/review.ts";
+import { approve, describe, edits, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
 import { buildStep, readChange, type Change } from "../src/units.ts";
 import { change, type Files } from "./helper.ts";
 
@@ -39,6 +39,7 @@ test("a push only reopens what it touched, plus code that imports it", () => {
   const { c, r } = start(), s = now(push(c, { "a.py": put("a", 5, "a5 = 'evil'\n") }), r);
   assert.equal(s.state["a.py"], "changed"); assert.equal(s.state["b.py"], "approved"); assert.equal(s.state["use.py"], "recheck");
   assert.equal(s.all[0].fresh.length, 1); assert.equal(s.all[0].fresh[0].lines, 2);
+  assert.match(describe(s.all[2]).join(), /it uses `a\.py`, which changed\. The new lines are shown in piece 1,/);
 });
 
 test("a second edit in an approved file reopens that piece and shows only the new edit", () => {
@@ -88,4 +89,41 @@ test("a tweak inside a big approved edit shows only the tweak, unless part of th
   const read = (ns: number[]) => { const r = approve(split, ns, "Sam", "2026-01-02T00:00:00Z"), ps = regroup(next, r); return statuses(next, ps, new Map(), r.approvals).pieces.map((p) => [p.state, p.fresh.reduce((a, f) => a + f.lines, 0)]); };
   assert.deepEqual(read([1, 2]).slice(0, 2), [["recheck", 0], ["changed", 2]]);
   assert.deepEqual(read([2]).slice(0, 2), [["unreviewed", 0], ["changed", 50]]);
+});
+
+const T = (n: number) => `2026-01-0${n}T00:00:00Z`;
+
+test("a piece that needs changes stays that way until it changes, then shows only what's new", () => {
+  const { c } = start(), r = approve(approve(snapshot(c, byFile(c)), [1, 3], "Sam", T(1)), [2], "Sam", T(1), "b5 is wrong");
+  const same = now(c, r); assert.deepEqual(same.state, { "a.py": "approved", "b.py": "waiting", "use.py": "approved" });
+  assert.match(describe(same.all[1]).join("\n"), /asked by Sam.*\n+> b5 is wrong/);
+  const c2 = push(c, { "b.py": put("b", 5, "b5 = 'fixed'\n") }), s2 = now(c2, r);
+  assert.equal(s2.state["b.py"], "changed"); assert.equal(unread(s2.all[1]), 2); assert.equal(s2.state["a.py"], "approved");
+  const text = describe(s2.all[1]).join("\n"); assert.match(text, /since Sam asked for changes: 2 lines/); assert.match(text, /b\.py:6\n/); assert.match(text, / b4 = 4\n-b5 = 'new'\n\+b5 = 'fixed'\n b6 = 6/);
+  const r2 = approve(snapshot(c2, regroup(c2, r), r.approvals), [2], "Sam", T(2)), s3 = now(c2, r2);
+  assert.equal(s3.state["b.py"], "approved"); assert.deepEqual(s3.gone, [], "the replaced edit is history, not a lost approval");
+  assert.deepEqual(now(push(c, { "b.py": START["b.py"] }), r).gone, [], "removing what somebody objected to isn't a lost approval");
+});
+
+test("approving over someone else's request says so, and asking for changes undoes an approval", () => {
+  const { c, r } = start(), asked = approve(r, [2], "Ann", T(2), ""), over = approve(asked, [2], "Sam", T(3));
+  assert.equal(now(c, asked).state["b.py"], "waiting"); assert.equal(now(c, over).state["b.py"], "approved");
+  assert.match(now(c, over).all[1].notes.join(), /even though Ann had asked/); assert.doesNotMatch(now(c, approve(asked, [2], "Ann", T(3))).all[1].notes.join(), /even though/);
+});
+
+test("a file shared by two pieces is compared with the last version that was read completely", () => {
+  const v = (x: string, y: string) => { const b = body("b"); b.splice(3, 1, ...Array.from({ length: 20 }, (_, i) => `x${i} = ${i === 9 ? x : 0}\n`)); b[46] = `y = ${y}\n`; return b.join(""); };
+  const c = change({ "b.py": body("b").join("") }, { "b.py": v("1", "1") }), only = (s: string) => readChange(c.repo, c.base, push(c, { "a.py": null, "use.py": null, "b.py": s }).head);
+  const split = snapshot(c, c.units.map((u, i) => ({ title: `p${i}`, purpose: "", risk: "low", reason: "", units: [u.id] })));
+  const r = approve(approve(split, [1], "Sam", T(1), "x"), [2], "Sam", T(1)), c2 = only(v("2", "1")), s2 = now(c2, r);
+  assert.deepEqual(s2.all.map((s) => [s.state, unread(s)]), [["changed", 2], ["recheck", 0]]);
+  const r2 = approve(snapshot(c2, regroup(c2, r), r.approvals), [1], "Sam", T(2)), s3 = now(only(v("3", "1")), r2);
+  assert.equal(unread(s3.all[0]), 2, "piece 2 wasn't approved again, but its edit had been read");
+});
+
+test("advice is marked as old once its piece changes, and stays marked", () => {
+  const { c, r } = start(), old = (x: Change, y: typeof r) => { const es = edits(x); return regroup(x, y).map((p) => outdated(p, es)); };
+  assert.deepEqual(old(c, r), [false, false, false]);
+  const c2 = push(c, { "b.py": put("b", 5, "b5 = 'z'\n") }); assert.deepEqual(old(c2, r), [false, true, false]);
+  assert.deepEqual(old(c2, snapshot(c2, regroup(c2, r), r.approvals)), [false, true, false]);
 });
