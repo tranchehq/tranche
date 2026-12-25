@@ -72,7 +72,7 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
     ...(detail ? rows.flatMap((x, i) => [
       `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
       ...(x.review && x.review.state !== "unreviewed" ? (detail > 1 || x.review.state !== "changed" ? describe(x.review, 80, safe) : ["🔁 **Changed since it was last read**", ""]) : []),
-      safe(x.purpose), "", ...(x.why ? [`**Check:** ${safe(x.why)}`, ""] : []), ...(x.oldAdvice ? [`_Advice from before the last changes, so it may no longer be true:_ ${safe(x.oldAdvice)}`, ""] : []),
+      safe(x.purpose), "", ...(x.why ? [`**Check:** ${safe(x.why)}`, ""] : []), ...(x.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${safe(x.oldAdvice)}`, ""] : []),
       ...x.paths.slice(0, 15).map((p) => file(x, p)), ...(x.paths.length > 15 ? [`- and ${x.paths.length - 15} more files`] : []), "", "</details>", "",
     ]) : ["The details are too long for a GitHub comment. Run Tranche on your computer to see them.", ""]),
     "**After you've read a piece,** comment `/tranche approve 1` (or several: `1 3`). If it isn't right, comment `/tranche changes 1: what to fix`, and the next push shows only what's new.", "",

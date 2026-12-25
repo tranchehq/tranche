@@ -48,7 +48,7 @@ test("asking for changes is remembered, so the next push shows only the fix", as
   say("sam", "/tranche changes 2: line 5 is wrong @ann <b>", 60); await go(61);
   assert.match(report(), /🔴 Needs changes/); assert.match(report(), /asked by sam/); assert.match(report(), /line 5 is wrong/); assert.ok(!/@ann|<b> *\n/.test(report()));
   push({ "b.py": L("b", " + 1") }); await go(120);
-  assert.match(report(), /2 new of 200 .*🔁 Changed after a request/); assert.match(report(), /Changed since sam asked for changes: 2 lines/); assert.match(report(), /may no longer be true/);
+  assert.match(report(), /2 new of 200 .*🔁 Changed after a request/); assert.match(report(), /Changed since sam asked for changes: 2 lines/); assert.match(report(), /check whether it still applies/);
   say("ann", "/tranche approve 2", 180); await go(181);
   assert.match(report(), /1 of 2 pieces approved/); assert.equal(w.reactions.at(-1), "+1");
 });

@@ -92,6 +92,8 @@ export type Status = {
   state: "unreviewed" | "approved" | "recheck" | "changed" | "waiting";
   /** Who approved it, or why it needs another look. */
   notes: string[];
+  /** Changed files this piece relies on, and the pieces that show what changed in them. */
+  because?: string[]; see?: number[];
   /** Who asked for changes the last time this was read, and what they said. */
   asked?: { by: string; said: string[] };
   /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
@@ -156,10 +158,12 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     }
     for (const path of mine) for (const hit of reliesOn(path, others, contents)) used.add(hit);
     const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${code(used)}, which changed`] : [])];
-    if (asks.length) return { state: "waiting", notes, fresh: [], ...asked };
+    const because = [...own, ...used];
+    if (asks.length) return { state: "waiting", notes, fresh: [], because, ...asked };
     const over = [...new Set(got.map((a) => a.over).filter(Boolean))];
-    return notes.length ? { state: "recheck", notes, fresh: [] } : { state: "approved", notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
+    return notes.length ? { state: "recheck", notes, fresh: [], because } : { state: "approved", notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
   });
+  for (const s of out) if (s.because?.length) s.see = out.flatMap((o, i) => (o !== s && o.fresh.some((f) => s.because!.includes(f.unit.path)) ? [i + 1] : []));
   const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));
   return { pieces: out, gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && !open.has(a.path)).map((a) => a.path))] };
 }
@@ -171,10 +175,11 @@ export const unread = (s: Status) => s.fresh.reduce((a, f) => a + f.lines, 0);
 /** The status line, and any new edits, for one piece of the report. `clean` makes people's own words safe to show. */
 export function describe(s: Status, max = 80, clean = (x: string) => x): string[] {
   const said = s.asked?.said.flatMap((x) => [`> ${clean(x.replace(/\s+/g, " "))}`, ""]) ?? [], who = clean(s.asked?.by ?? "");
+  const see = s.see?.length ? ` The new lines are shown in piece${s.see.length > 1 ? "s" : ""} ${s.see.join(", ").replace(/, (\d+)$/, " and $1")}, so check whether they affect this one.` : "";
   if (s.state === "unreviewed") return ["⚪ **Not reviewed yet**", ""];
   if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it changed since.`, ""];
-  if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.`, ""];
-  if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.`, "", ...said];
+  if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
+  if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
   const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n"), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
   return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, fence + "diff", ...text.slice(0, max), ...(cut ? [`... ${text.length - max} more lines in this piece`] : []), fence, ""];

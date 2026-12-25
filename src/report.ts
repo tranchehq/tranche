@@ -42,8 +42,9 @@ export function fetchPr(url: string): Source {
 
 export function reviewSummary({ pieces, gone }: ReturnType<typeof statuses>): string[] {
   const n = (s: string) => pieces.filter((p) => p.state === s).length, read = pieces.reduce((a, p) => a + unread(p), 0);
+  const asked = pieces.filter((p) => p.state === "changed" && p.asked).length;
   return [
-    `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} line${read === 1 ? "" : "s"} to read) · 🔴 ${n("waiting")} waiting for changes · ⚪ ${n("unreviewed")} not reviewed**`, "",
+    `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} line${read === 1 ? "" : "s"} to read${asked ? `, ${asked} after a request to verify` : ""}) · 🔴 ${n("waiting")} waiting for changes · ⚪ ${n("unreviewed")} not reviewed**`, "",
     ...(gone.length ? [`⚠️ Edits you approved are no longer in the PR: ${gone.map((p) => `\`${utf8(p)}\``).join(", ")}`, ""] : []),
   ];
 }
@@ -104,7 +105,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
 
   const lead = (r: (typeof rows)[number]) => {
     const s = r.review?.state, whole = `${r.toReview} line${r.toReview === 1 ? "" : "s"}`;
-    return s === "changed" ? `**${unread(r.review!)} new line${unread(r.review!) === 1 ? "" : "s"} to read**, ${whole} in the piece` : s === "approved" || s === "waiting" ? `nothing new to read, ${whole} in the piece` : `**${whole} to review**`;
+    return s === "changed" ? `**${unread(r.review!)} new line${unread(r.review!) === 1 ? "" : "s"} to read**, ${whole} in the piece` : s === "approved" || s === "waiting" || s === "recheck" ? `nothing new in it, ${whole} in the piece` : `**${whole} to review**`;
   };
   const show = `tranche show ${url ?? src.from ?? ""}`.trim();
   const md = [
@@ -113,7 +114,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
       ...(r.review ? describe(r.review, 200) : []), r.purpose, "",
-      ...(r.why ? [`**Review:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Advice from before the last changes, so it may no longer be true: ${r.oldAdvice}_`, ""] : []), ...r.paths.map((p) => `- \`${p}\``), "", `See the code: \`${show} ${i + 1}\``, "",
+      ...(r.why ? [`**Review:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...r.paths.map((p) => `- \`${p}\``), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,

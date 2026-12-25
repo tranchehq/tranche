@@ -39,6 +39,7 @@ test("a push only reopens what it touched, plus code that imports it", () => {
   const { c, r } = start(), s = now(push(c, { "a.py": put("a", 5, "a5 = 'evil'\n") }), r);
   assert.equal(s.state["a.py"], "changed"); assert.equal(s.state["b.py"], "approved"); assert.equal(s.state["use.py"], "recheck");
   assert.equal(s.all[0].fresh.length, 1); assert.equal(s.all[0].fresh[0].lines, 2);
+  assert.match(describe(s.all[2]).join(), /it uses `a\.py`, which changed\. The new lines are shown in piece 1,/);
 });
 
 test("a second edit in an approved file reopens that piece and shows only the new edit", () => {
