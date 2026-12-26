@@ -1,6 +1,4 @@
-import { spawn } from "node:child_process";
-import { tmpdir } from "node:os";
-import { withInput } from "./git.ts";
+import { askAi, type Ai } from "./ai.ts";
 import { problems } from "./check.ts";
 import { movedLines, type Generated } from "./kinds.ts";
 import { gapFinder, prepare } from "./langs.ts";
@@ -14,33 +12,12 @@ export type Plan = { pieces: Piece[]; steps: Step[]; merged: number; attempts: n
 const str = { type: "string" };
 const SCHEMA = { type: "object", required: ["pieces"], properties: { pieces: { type: "array", minItems: 1, items: { type: "object", required: ["title", "purpose", "risk", "reason", "units"], properties: { title: str, purpose: str, risk: { enum: ["low", "medium", "high"] }, reason: str, units: { type: "array", items: str } } } } } };
 
-/** What this run cost at API prices, as Claude Code reports it. */
-export const spent = { usd: 0 };
-
-/** Runs the local Claude Code CLI with no tools, so text inside a PR can't make it do anything. */
-/**
- * Claude Code adds the contents of any file named like @this/path to the prompt, even with every tool off. A PR could
- * use that to read files on the reviewer's computer, so the sign is swapped for a lookalike on the way in and back on the way out.
- */
-export const noMentions = (s: string) => s.replaceAll("@", "\uFF20");
-const mentions = <T>(x: T): T => JSON.parse(JSON.stringify(x).replaceAll("\uFF20", "@"));
-
-const claude = <T>(prompt: string, schema: object) => new Promise<T>((ok, fail) => {
-  const args = ["-p", "--model", process.env.TRANCHE_MODEL || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(schema)];
-  const p = withInput(noMentions(prompt), (stdin) => spawn("claude", args, { cwd: tmpdir(), timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
-  let out = "", err = "";
-  p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d)); p.on("error", fail);
-  p.on("close", () => {
-    try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output) throw new Error(r.result); ok(mentions(r.structured_output)); }
-    catch (e) { fail(new Error(`Claude gave no usable answer: ${(e as Error).message} ${err.slice(0, 300)}`)); }
-  });
-});
-export const askClaude: Ask = async (prompt) => (await claude<{ pieces: Piece[] }>(prompt, SCHEMA)).pieces;
+export const askFor = (ai: Ai): Ask => async (prompt) => (await askAi<{ pieces: Piece[] }>(ai, prompt, SCHEMA)).pieces;
 
 export type Advice = { piece: number; risk: string; reason: string };
 export type Advise = (prompt: string) => Promise<Advice[]>;
 const ADVICE = { type: "object", required: ["advice"], properties: { advice: { type: "array", items: { type: "object", required: ["piece", "risk", "reason"], properties: { piece: { type: "integer" }, risk: { enum: ["low", "medium", "high"] }, reason: str } } } } };
-export const askAdvice: Advise = async (prompt) => (await claude<{ advice: Advice[] }>(prompt, ADVICE)).advice;
+export const adviseWith = (ai: Ai): Advise => async (prompt) => (await askAi<{ advice: Advice[] }>(ai, prompt, ADVICE)).advice;
 
 /** Asks what to check in pieces that changed after somebody read them. */
 export const advicePrompt = (title: string, pieces: { number: number; title: string; before: string; asked: string[]; fresh: string; units: Unit[] }[], generated = new Map<string, Generated>()) => `A reviewer has read an earlier version of a pull request, which was split into pieces. The author has pushed again. For each piece below, tell the reviewer what to check now.

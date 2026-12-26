@@ -50,7 +50,7 @@ export function parseCommand(body: string): Command | undefined {
   return m ? { kind: m[1] ? "approve" : "run", numbers: (m[1]?.match(/\d+/g) ?? []).map(Number) } : undefined;
 }
 
-/** Text from Claude or the PR can't ping people, link anywhere or add its own formatting. Code spans stay. */
+/** Text from the AI or the PR can't ping people, link anywhere or add its own formatting. Code spans stay. */
 export const safe = (s: string) => s.replace(/\s+/g, " ").split(/(`[^`]+`)/).map((t, i) => (i % 2 ? t.replaceAll("|", "\\|")
   : t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replace(/[\\[\]*_~`|!]/g, "\\$&").replace(/@(?=\w)/g, "@<!-- -->").replace(/#(?=\d)/g, "#<!-- -->").replaceAll("://", ":<!-- -->//").replace(/www\./gi, "www<!-- -->."))).join("");
 
@@ -77,7 +77,7 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
       ...x.paths.slice(0, 15).map((p) => file(x, p)), ...(x.paths.length > 15 ? [`- and ${x.paths.length - 15} more files`] : []), "", "</details>", "",
     ]) : ["The details are too long for a GitHub comment. Run Tranche on your computer to see them.", ""]),
     "**After you've read a piece,** comment `/tranche approve 1` (or several: `1 3`). If it isn't right, comment `/tranche changes 1: what to fix`, and the next push shows only what's new.", "",
-    `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. Split shared by ${safe(state.by)}. The project's tests were not run. What to check was written by Claude, so it can be wrong or miss things. Approvals here don't replace GitHub's own approval.</sub>`,
+    `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. Split shared by ${safe(state.by)}. The project's tests were not run. What to check was written by AI, so it can be wrong or miss things. Approvals here don't replace GitHub's own approval.</sub>`,
   ].join("\n");
   for (const d of [Infinity, 400, 80, 0, -1]) { const s = build(d); if (s.length <= LIMIT) return s; }
   throw new Error("This PR has too many separate edits for Tranche to keep track of in a comment.");

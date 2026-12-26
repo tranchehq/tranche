@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { test } from "node:test";
+import { askAi, ollamaUrl, readJson, type Schema } from "../src/ai.ts";
+
+const SCHEMA: Schema = { type: "object", required: ["pieces"], properties: { pieces: { type: "array", minItems: 1, items: { type: "object", required: ["title", "risk"], properties: { title: { type: "string" }, risk: { enum: ["low", "high"] } } } } } };
+const GOOD = { pieces: [{ title: "Use {braces}", risk: "low" }] };
+
+test("an answer is only used if it has the right shape", () => {
+  assert.deepEqual(readJson(`Sure {here}:\n\`\`\`json\n${JSON.stringify(GOOD, null, 2)}\n\`\`\``, SCHEMA), GOOD);
+  for (const bad of ["", "no json", "{", JSON.stringify({ pieces: [] }), JSON.stringify({ pieces: [{ title: 1, risk: "low" }] }), JSON.stringify({ pieces: [{ title: "x", risk: "huge" }] }), JSON.stringify({ pieces: [{ title: "x" }] })]) assert.throws(() => readJson(bad, SCHEMA), /right format/, bad);
+});
+
+test("Copilot gets the prompt with every tool off, and can't be pointed at files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tranche-ai-test-")), path = process.env.PATH;
+  // Answers with what it was given, so the test can look at it.
+  writeFileSync(join(dir, "copilot"), `#!/usr/bin/env node
+let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { if (s.includes("FAIL")) return console.error("Error: No authentication information found."); console.log("Here you go:\\n" + JSON.stringify({ pieces: [{ title: JSON.stringify({ s, args: process.argv.slice(2), files: require("fs").readdirSync(".") }), risk: "low" }] })); });`, { mode: 0o755 });
+  process.env.PATH = dir + delimiter + path;
+  try {
+    const { pieces } = await askAi<{ pieces: { title: string }[] }>("copilot", "read @/etc/hosts", SCHEMA), got = JSON.parse(pieces[0].title);
+    assert.match(got.s, /read @\/etc\/hosts/, "the sign is put back in the answer"); assert.match(got.s, /JSON schema/); assert.deepEqual(got.files, []);
+    for (const a of ["--available-tools=none", "--disable-builtin-mcps", "--no-custom-instructions"]) assert.ok(got.args.includes(a), a);
+    assert.ok(!got.args.some((a: string) => /allow/.test(a)));
+    await assert.rejects(askAi("copilot", "FAIL", SCHEMA), /Copilot gave no usable answer: Error: No authentication/);
+  } finally { process.env.PATH = path; }
+});
+
+test("an open model gets enough room, and prompts stay on this computer", async () => {
+  const asked: any[] = [], models: Record<string, object> = { small: { model_info: { "x.context_length": 5000 } }, big: { model_info: { "x.context_length": 100_000 } }, "big:cloud": {}, hidden: { remote_host: "https://ollama.com" } };
+  let why = "stop";
+  const server = createServer((req, res) => {
+    let s = ""; req.on("data", (d) => (s += d)).on("end", () => {
+      const b = JSON.parse(s);
+      if (req.url === "/api/show") return void res.end(JSON.stringify(models[b.model] ?? { error: `model '${b.model}' not found` }));
+      asked.push(b); const text = JSON.stringify(GOOD);
+      res.write(JSON.stringify({ message: { content: text.slice(0, 9) } }) + "\n" + JSON.stringify({ message: { content: text.slice(9) } }).slice(0, 12));
+      setTimeout(() => res.end(JSON.stringify({ message: { content: text.slice(9) } }).slice(12) + "\n" + JSON.stringify({ done: true, done_reason: why }) + "\n"), 20);
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const { OLLAMA_HOST, TRANCHE_MODEL } = process.env, ask = (model: string, prompt = "x".repeat(5000)) => { process.env.TRANCHE_MODEL = model; return askAi("ollama", prompt, SCHEMA); };
+  process.env.OLLAMA_HOST = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    assert.deepEqual(await ask("big"), GOOD); assert.ok(asked[0].options.num_ctx > 6000, "the default would cut the prompt short"); assert.deepEqual(asked[0].format, SCHEMA);
+    await assert.rejects(ask("small"), /too big for small/); await assert.rejects(ask("nope"), /not found/); await assert.rejects(ask(""), /TRANCHE_MODEL/);
+    await assert.rejects(ask("big:cloud"), /not on your computer/); await assert.rejects(ask("hidden"), /not on your computer/); assert.equal(asked.length, 1, "nothing was sent to them");
+    why = "length"; await assert.rejects(ask("big"), /ran out of room/);
+    server.close(); server.closeAllConnections(); await assert.rejects(ask("big"), /isn't running/);
+  } finally { server.close(); for (const [k, v] of Object.entries({ OLLAMA_HOST, TRANCHE_MODEL })) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+});
+
+test("Ollama's address is read the way Ollama reads it", () => {
+  for (const [host, url] of [["", "http://127.0.0.1:11434"], ["0.0.0.0", "http://127.0.0.1:11434"], ["box:9000", "http://box:9000"], ["http://box:80", "http://box"], ["https://ai.example.com", "https://ai.example.com"]]) assert.equal(ollamaUrl(host).origin, url);
+});

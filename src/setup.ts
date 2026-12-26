@@ -5,7 +5,7 @@ import { join } from "node:path";
 /** Downloads, reports and approvals live outside the install, so updating never deletes them. */
 export const DATA = process.env.TRANCHE_HOME || join(homedir(), ".tranche");
 
-export type Tool = "git" | "gh" | "claude" | "python3";
+export type Tool = "git" | "gh" | "claude" | "copilot" | "ollama" | "python3";
 type Run = (cmd: string, args: string[]) => { ok: boolean; missing: boolean; out: string };
 const run: Run = (cmd, args) => {
   const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 20_000 });
@@ -14,7 +14,9 @@ const run: Run = (cmd, args) => {
 const INSTALL: Record<Tool, string> = {
   git: "Install Git: https://git-scm.com/downloads",
   gh: "Install the GitHub CLI: https://cli.github.com, then run: gh auth login",
-  claude: "Install Claude Code: https://claude.com/claude-code, then run: claude auth login",
+  claude: "Install Claude Code: https://claude.com/claude-code, then run: claude auth login. Or use another AI: --ai copilot or --ai ollama",
+  copilot: "Install GitHub Copilot CLI: npm install -g @github/copilot, then run: copilot login",
+  ollama: "Install Ollama: https://ollama.com/download, then download a model",
   python3: "Install Python 3: https://www.python.org/downloads (used to check Python files)",
 };
 
