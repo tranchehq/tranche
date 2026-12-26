@@ -127,3 +127,18 @@ test("advice is marked as old once its piece changes, and stays marked", () => {
   const c2 = push(c, { "b.py": put("b", 5, "b5 = 'z'\n") }); assert.deepEqual(old(c2, r), [false, true, false]);
   assert.deepEqual(old(c2, snapshot(c2, regroup(c2, r), r.approvals)), [false, true, false]);
 });
+
+test("merging the base branch doesn't add reading, but the author's own new lines still show", () => {
+  const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join("");
+  const c = change({ "b.py": b({}) }, { "b.py": b({ 5: "mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
+  const save = (at: Record<number, string>, ...parents: string[]) => {
+    const blob = git(c.repo, ["hash-object", "-w", "--stdin"], b(at)).trim(), tree = git(c.repo, ["mktree"], `100644 blob ${blob}\tb.py\n`).trim();
+    return git(c.repo, ["commit-tree", tree, ...parents.flatMap((x) => ["-p", x]), "-m", "x"]).trim();
+  };
+  const main = { 7: "main\n", 20: "main too\n" }, base = save(main, c.base), merged = (at: Record<number, string>) => readChange(c.repo, base, save({ 5: "mine\n", ...main, ...at }, c.head, base));
+  const quiet = now(merged({}), r).all[0]; assert.equal(quiet.state, "recheck"); assert.match(quiet.notes.join(), /right around them in `b\.py` changed on the base branch/);
+  assert.equal(now(merged({}), approve(r, [1], "Sam", T(2), "no")).all[0].state, "waiting");
+  const more = now(merged({ 5: "mine 2\n", 28: "main too\n" }), r).all[0], text = describe(more).join("\n");
+  assert.equal(more.state, "changed"); assert.equal(unread(more), 4, "the same text as a base edit, added by the author, still counts");
+  assert.match(text, /\+mine 2/); assert.match(text, /b\.py:29/); assert.doesNotMatch(text, /^[-+]main$/m); assert.match(text, /base branch are left out/);
+});

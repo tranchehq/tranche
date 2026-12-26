@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
+import { withInput } from "./git.ts";
 import { problems } from "./check.ts";
 import { movedLines, type Generated } from "./kinds.ts";
 import { gapFinder, prepare } from "./langs.ts";
@@ -19,14 +20,13 @@ export const spent = { usd: 0 };
 /** Runs the local Claude Code CLI with no tools, so text inside a PR can't make it do anything. */
 export const askClaude: Ask = (prompt) => new Promise((ok, fail) => {
   const args = ["-p", "--model", process.env.TRANCHE_MODEL || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(SCHEMA)];
-  const p = spawn("claude", args, { cwd: tmpdir(), timeout: 300_000 });
+  const p = withInput(prompt, (stdin) => spawn("claude", args, { cwd: tmpdir(), timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
   let out = "", err = "";
-  p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (err += d)); p.on("error", fail);
+  p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d)); p.on("error", fail);
   p.on("close", () => {
     try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output) throw new Error(r.result); ok(r.structured_output.pieces); }
     catch (e) { fail(new Error(`Claude returned no plan: ${(e as Error).message} ${err.slice(0, 300)}`)); }
   });
-  p.stdin.end(prompt);
 });
 
 const show = (u: Unit, gen?: Generated) => {

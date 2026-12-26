@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { main as actionMain, planComment } from "./action.ts";
-import { git, utf8 } from "./git.ts";
+import { git, utf8, withInput } from "./git.ts";
 import { spent } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
 import { approve, load, save, snapshot } from "./review.ts";
@@ -36,7 +36,10 @@ const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g
 const prKey = (url: string) => parsePr(url).slice(1).join("__").toLowerCase();
 const localKey = (repo: string, head: string) => `local__${basename(resolve(repo))}__${createHash("sha256").update(`${resolve(repo)}\0${head}`).digest("hex").slice(0, 12)}`;
 
-const gh = (args: string[], input?: string) => execFileSync("gh", ["api", ...args], { input, stdio: ["pipe", "pipe", "pipe"] }).toString().trim();
+const gh = (args: string[], input?: string) => {
+  const run = (stdin: number | "ignore") => execFileSync("gh", ["api", ...args], { stdio: [stdin, "pipe", "pipe"] }).toString().trim();
+  return input === undefined ? run("ignore") : withInput(input, run);
+};
 
 function needSetup(repo: string) {
   try { gh([`repos/${repo}/contents/.github/workflows/tranche.yml`, "--jq", ".sha"]); }
