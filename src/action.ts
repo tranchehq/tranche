@@ -63,22 +63,23 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
     const hash = createHash("sha256").update(Buffer.from(path, "latin1")).digest("hex"), u = c.units.find((x) => x.path === path && row.units.includes(x.id))!;
     return `- [\`${utf8(path).replace(/[`\n]/g, "")}\`](${url}/files#diff-${hash}${u.kind === "edit" && u.newCount ? `R${u.newStart}` : ""})`;
   };
+  /** `detail` is how many new lines to show in each piece. Below zero leaves the pieces out. */
   const build = (detail: number) => [
     hidden, `### Tranche: ${done ? `${done} of ${rows.length} pieces approved` : rows.length > 1 ? `review this in ${rows.length} pieces` : "this is best reviewed as one piece"}`, "",
     ...notes.flatMap((n) => [`> ${n}`, ""]),
     "| | Piece | Lines | Care | Status |", "| --- | --- | --- | --- | --- |",
     ...rows.map((x, i) => `| ${i + 1} | ${safe(x.title)} | ${x.review?.state === "changed" ? `${unread(x.review)} new of ${x.toReview}` : x.toReview} | ${BADGE[x.level].replace(" review", "")} | ${STATE[x.review?.state ?? "unreviewed"]}${x.review?.asked && x.review.state === "changed" ? " after a request" : ""} |`), "",
     ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ")}`, ""] : []),
-    ...(detail ? rows.flatMap((x, i) => [
+    ...(detail >= 0 ? rows.flatMap((x, i) => [
       `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
-      ...(x.review && x.review.state !== "unreviewed" ? (detail > 1 || x.review.state !== "changed" ? describe(x.review, 80, safe) : ["🔁 **Changed since it was last read**", ""]) : []),
+      ...(x.review && x.review.state !== "unreviewed" ? describe(x.review, { max: detail, clean: safe, rest: `[See every change since it was last read](${url}/files/${x.review.from}..${c.head})` }) : []),
       safe(x.purpose), "", ...(x.why ? [`**Check:** ${safe(x.why)}`, ""] : []), ...(x.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${safe(x.oldAdvice)}`, ""] : []),
       ...x.paths.slice(0, 15).map((p) => file(x, p)), ...(x.paths.length > 15 ? [`- and ${x.paths.length - 15} more files`] : []), "", "</details>", "",
     ]) : ["The details are too long for a GitHub comment. Run Tranche on your computer to see them.", ""]),
     "**After you've read a piece,** comment `/tranche approve 1` (or several: `1 3`). If it isn't right, comment `/tranche changes 1: what to fix`, and the next push shows only what's new.", "",
-    `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. Split shared by ${safe(state.by)}. The project's tests were not run. Approvals here don't replace GitHub's own approval.</sub>`,
+    `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. Split shared by ${safe(state.by)}. The project's tests were not run. What to check was written by Claude, so it can be wrong or miss things. Approvals here don't replace GitHub's own approval.</sub>`,
   ].join("\n");
-  for (const d of [2, 1, 0]) { const s = build(d); if (s.length <= LIMIT) return s; }
+  for (const d of [Infinity, 400, 80, 0, -1]) { const s = build(d); if (s.length <= LIMIT) return s; }
   throw new Error("This PR has too many separate edits for Tranche to keep track of in a comment.");
 }
 

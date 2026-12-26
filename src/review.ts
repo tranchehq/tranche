@@ -67,6 +67,12 @@ export function approve(r: Review, numbers: number[], by: string, when: string, 
   return { ...r, approvals: [...kept.filter((a) => !whole.has(a.path) || now.has(a.print)), ...fresh.map((e) => (whole.has(e.path) ? { ...e, whole: true } : e))] };
 }
 
+export const UNRATED = "Nobody has described or rated these files yet, so read them in full.";
+/** Whether a piece has advice about the code as it is now. */
+export const unadvised = (p: Piece, es: Map<string, Edit>) => outdated(p, es) || p.reason.includes(UNRATED);
+/** Marks advice as being about the edits a piece has now. */
+export const advised = (p: Piece, es: Map<string, Edit>, risk: string, reason: string): Piece => ({ ...p, risk, reason, about: digest(p.units.map((id) => es.get(id)!)) });
+
 /** Puts a new version of the PR into the pieces already under review, so they don't shift between pushes. */
 export function regroup(c: Change, r: Review): Piece[] {
   const es = edits(c), now = new Set([...es.values()].map((e) => e.print)), into: string[][] = r.pieces.map(() => []), extra: string[] = [];
@@ -78,7 +84,7 @@ export function regroup(c: Change, r: Review): Piece[] {
     if (i === undefined) extra.push(id); else into[i].push(id);
   }
   const kept = r.pieces.map(({ edits: _, ...p }, i): Piece => ({ ...p, units: into[i] })).filter((p) => p.units.length);
-  return extra.length ? [...kept, { title: "Added since this PR was split", purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: "Nobody has described or rated these files yet, so read them in full.", units: extra }] : kept;
+  return extra.length ? [...kept, { title: "Added since this PR was split", purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: UNRATED, units: extra }] : kept;
 }
 
 /** A change with the three lines above and below it, so it can be read where it stands. */
@@ -100,6 +106,8 @@ export type Status = {
   asked?: { by: string; said: string[] };
   /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
   fresh: { unit: Unit; at: number; text: string; lines: number }[];
+  /** The version it was last read in. */
+  from?: string;
 };
 
 /** Paths whose contents differ between two versions of the repository, or null if the old one is gone. */
@@ -153,7 +161,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     const asked = asks.length ? { asked: { by: [...new Set(asks.map((a) => a.by))].join(", "), said: [...new Set(asks.map((a) => a.asks!))].filter(Boolean) } } : {};
     if (got.length < us.length) {
       const unread = us.filter(isOpen).map(fresh), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].some((x) => fromBase.has(x));
-      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, base, ...asked };
+      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, base, from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
       return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
     }
     // The edits are identical. Now see whether code they rely on moved underneath them.
@@ -186,7 +194,7 @@ const count = (n: number) => `${n} line${n === 1 ? "" : "s"}`;
 export const unread = (s: Status) => s.fresh.reduce((a, f) => a + f.lines, 0);
 
 /** The status line, and any new edits, for one piece of the report. `clean` makes people's own words safe to show. */
-export function describe(s: Status, max = 80, clean = (x: string) => x): string[] {
+export function describe(s: Status, { max = Infinity, clean = (x: string) => x, rest = "" }: { max?: number; clean?: (x: string) => string; /** Where to read what `max` leaves out. */ rest?: string } = {}): string[] {
   const said = s.asked?.said.flatMap((x) => [`> ${clean(x.replace(/\s+/g, " "))}`, ""]) ?? [], who = clean(s.asked?.by ?? "");
   const see = s.see?.length ? ` The new lines are shown in piece${s.see.length > 1 ? "s" : ""} ${s.see.join(", ").replace(/, (\d+)$/, " and $1")}, so check whether they affect this one.` : "";
   if (s.state === "unreviewed") return ["⚪ **Not reviewed yet**", ""];
@@ -195,5 +203,6 @@ export function describe(s: Status, max = 80, clean = (x: string) => x): string[
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
   const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n"), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
-  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base ? ["Edits that only came from the base branch are left out.", ""] : []), fence + "diff", ...text.slice(0, max), ...(cut ? [`... ${text.length - max} more lines in this piece`] : []), fence, ""];
+  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base ? ["Edits that only came from the base branch are left out.", ""] : []),
+    ...(cut ? [`⚠️ **${max ? "This isn't all of it" : "The new lines don't fit here"}.** ${rest}`, ""] : []), ...(max ? [fence + "diff", ...text.slice(0, max), fence, ""] : [])];
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -9,9 +9,10 @@ import { test } from "node:test";
 test("a review from the first split to the last approval, on a local branch", () => {
   const dir = mkdtempSync(join(tmpdir(), "tranche-cli-")), bin = join(dir, "claude"), repo = join(dir, "my repo");
   writeFileSync(bin, `#!/usr/bin/env node
-let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ structured_output: { pieces: [...new Set(s.match(/^\\[u\\d+\\]/gm))].map((u, i) => ({ title: "Part " + (i + 1), purpose: "p", risk: "low", reason: "old warning " + (i + 1), units: [u.slice(1, -1)] })) } })));`);
+let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ structured_output: s.includes("has pushed again") ? (process.env.NO_ADVICE ? {} : { advice: [{ piece: 2, risk: "high", reason: "new warning" }, { piece: 1, risk: "high", reason: "not asked for" }] }) : { pieces: [...new Set(s.match(/^\\[u\\d+\\]/gm))].map((u, i) => ({ title: "Part " + (i + 1), purpose: "p", risk: "low", reason: "old warning " + (i + 1), units: [u.slice(1, -1)] })) } })));`);
   chmodSync(bin, 0o755);
-  const run = (cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home"), GIT_PAGER: "cat" } }); return { ...r, all: r.stdout + r.stderr }; };
+  let extra = {};
+  const run = (cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home"), GIT_PAGER: "cat", ...extra } }); return { ...r, all: r.stdout + r.stderr }; };
   const git = (...args: string[]) => run("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args), at = ["--repo", repo, "--head", "feat/x"];
   const tranche = (...args: string[]) => run(process.execPath, join(import.meta.dirname, "..", "bin", "tranche.js"), ...args), report = () => tranche(...at, "--base", "main");
   const save = (files: Record<string, string>, message: string) => { for (const [f, s] of Object.entries(files)) writeFileSync(join(repo, f), s); git("add", "-A"); git("commit", "-qm", message); };
@@ -22,9 +23,24 @@ let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.lo
   tranche("approve", ...at, "1"); assert.match(tranche("changes", ...at, "2", "--note", "wrong number").all, /Asked for changes in 2/);
   save({ "b.txt": "b3\n" }, "Fix review comments");
 
-  const second = report(); assert.match(second.stdout, /^# Add the thing/, "the title stays"); assert.match(second.stdout, /1 still approved.*1 changed \(2 lines to read; 1 piece you sent back\)/); assert.match(second.stdout, /> wrong number[\s\S]*-b2\n\+b3/);
-  assert.match(second.stdout, /check whether it still applies:_ old warning 2/); assert.doesNotMatch(second.stdout, /\*\*Review:\*\* old warning 2/); assert.match(second.all, /tranche approve .* 2/);
+  extra = { NO_ADVICE: "1" }; const second = report(); assert.match(second.all, /couldn't get new advice/); assert.match(second.stdout, /^# Add the thing/, "the title stays"); assert.match(second.stdout, /1 still approved.*1 changed \(2 lines to read; 1 piece you sent back\)/); assert.match(second.stdout, /> wrong number[\s\S]*-b2\n\+b3/);
+  assert.match(second.stdout, /check whether it still applies:_ old warning 2/); assert.doesNotMatch(second.stdout, /\*\*What to check:\*\* old warning 2/); assert.match(second.all, /tranche approve .* 2/);
   assert.equal(git("branch", "--list", "tranche/*").stdout.trim().split("\n").length, 2, "branches of the first version are gone");
+  extra = {}; const third = report(); assert.match(third.stdout, /\*\*What to check:\*\* .*new warning[\s\S]*-b2\n\+b3/); assert.doesNotMatch(third.stdout, /old warning 2|not asked for/); assert.match(third.stdout, /old warning 1/);
+  assert.doesNotMatch(report().all, /asking Claude/, "the same version isn't asked about twice");
   tranche("approve", ...at, "2"); const done = report(); assert.match(done.stdout, /2 still approved/); assert.doesNotMatch(done.all, /tranche approve/);
+  save({ "new.txt": "n\n" }, "a new file"); assert.match(report().all, /asking Claude what to check in 1 changed piece/, "files that are new to the PR get advice too");
   git("branch", "tranche/mine"); save({ "b.txt": "b4\n" }, "more"); report(); assert.match(git("branch").stdout, /tranche\/mine/, "other people's branches stay");
+});
+
+test("a local branch can be named as main..my-branch, from anywhere in the repository", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tranche-cli-")), repo = join(dir, "repo"), sub = join(repo, "sub");
+  writeFileSync(join(dir, "claude"), `#!/usr/bin/env node
+process.stdin.resume().on("end", () => console.log(JSON.stringify({ structured_output: { pieces: [{ title: "Only part", purpose: "p", risk: "low", reason: "r", units: ["u1"] }] } })));`, { mode: 0o755 });
+  const run = (cwd: string, cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home"), GIT_PAGER: "cat" } }); return r.stdout + r.stderr; };
+  const git = (...args: string[]) => run(repo, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args), tranche = (cwd: string, ...args: string[]) => run(cwd, process.execPath, join(import.meta.dirname, "..", "bin", "tranche.js"), ...args);
+  mkdirSync(sub, { recursive: true }); git("init", "-qb", "main"); writeFileSync(join(sub, "a.txt"), "a\n"); git("add", "-A"); git("commit", "-qm", "base"); git("checkout", "-qb", "feat/x.1"); writeFileSync(join(sub, "a.txt"), "b\n"); git("commit", "-qam", "change");
+  assert.match(tranche(repo, "main..feat/x.1"), /tranche approve main\.\.feat\/x\.1 1/);
+  assert.match(tranche(sub, "show", "main..feat/x.1", "1"), /\+b/); assert.match(tranche(sub, "approve", "main...feat/x.1", "1"), /Approved 1\. Only part/);
+  assert.match(tranche(repo, "feat/x.1"), /tranche main\.\.my-branch/); assert.match(tranche(dir, "main..feat/x.1"), /inside the repository/);
 });

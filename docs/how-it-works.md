@@ -12,7 +12,7 @@ Claude suggests the split. Plain code checks it.
 
 ## After another push
 
-Once you've approved pieces or asked for changes, the next report keeps the same pieces and marks each one. This part doesn't use Claude:
+Once you've approved pieces or asked for changes, the next report keeps the same pieces and marks each one. Code works out the marks, not Claude:
 
 - **Still approved**: the edits, the lines around them, the rest of those files, and any files they directly rely on are all unchanged.
 - **Check again**: the edits are the same, but one of those files changed.
@@ -22,7 +22,9 @@ Once you've approved pieces or asked for changes, the next report keeps the same
 
 Edits that only came from merging or rebasing onto the base branch aren't listed as new lines. If they're right next to the PR's own edits, the piece is marked **Check again**.
 
-Claude's advice is written once, for the first version. When a piece changes, its advice is marked as old, because it may describe something already fixed.
+When a piece has new lines, Claude writes new advice for it. If that doesn't work, or on GitHub, the old advice stays and is marked as old, because it may describe something already fixed. To put new advice on GitHub, run Tranche on your computer again, then `tranche share`.
+
+Reports on your computer show every new line. GitHub limits how long a comment can be, so a very big push may be cut short there. The report says so and links to the rest.
 
 A decision covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split with fresh advice, and keeps your decisions. To undo an approval, run `tranche changes` on that piece.
 
@@ -51,7 +53,8 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 
 | Option | What it does |
 | --- | --- |
-| `--repo ../my-repo --base main --head my-branch` | Uses a local branch instead of a GitHub PR |
+| `main..my-branch` | Uses a local branch instead of a GitHub PR |
+| `--repo ../my-repo --base main --head my-branch` | The same, from another folder |
 | `--check "npm test"` | Runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust. |
 | `--note "why"` | With `tranche changes`: what needs to change |
 | `--replan` | Asks Claude for a new split and keeps your approvals |
@@ -63,6 +66,7 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 
 ## Limits
 
+- Claude's advice can be wrong or miss problems.
 - The checks read names, not types. They can miss a wrong argument or a missing interface method, so they don't replace a build.
 - A new file, or one unbroken edit, can't be divided between pieces.
 - Splits and review levels can vary between runs.

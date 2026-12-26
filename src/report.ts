@@ -6,15 +6,15 @@ import { basicCheckLines } from "./check.ts";
 import { git, latin1, utf8 } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
-import { askClaude, makePlan, settle, type Ask } from "./plan.ts";
-import { describe, edits, outdated, regroup, statuses, unread, type Review } from "./review.ts";
+import { advicePrompt, askClaude, makePlan, settle, type Advise, type Ask } from "./plan.ts";
+import { advised, describe, edits, outdated, regroup, statuses, unadvised, unread, UNRATED, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { readChange } from "./units.ts";
 
 export type Source = { repo: string; base: string; head: string; title: string; label: string; /** What is compared, when there's no PR link. */ from?: string; /** Branches from earlier versions, which this one replaces. */ replaces?: RegExp };
 export const BADGE: Record<Level, string> = { cleared: "🟢 Cleared", quick: "🟢 Quick look", normal: "🟡 Normal review", careful: "🔴 Careful review" };
-export const parsePr = (url: string) => { const m = url.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/); if (!m) throw new Error("that isn't a GitHub pull request link. Run tranche --help to see how to use it."); return m; };
+export const parsePr = (url: string) => { const m = url.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/); if (!m) throw new Error("that isn't a GitHub pull request link. To review a local branch, run this in its folder: tranche main..my-branch"); return m; };
 
 export const repoFor = (url: string) => { const [, owner, name] = parsePr(url); return join(DATA, "repos", `${owner}__${name}.git`); };
 
@@ -55,10 +55,10 @@ function tidy(repo: string, here: string, count: number, replaces?: RegExp) {
   for (const b of mine) if (b.startsWith(here) ? Number(b.slice(here.length)) > count : replaces?.test(b)) try { git(repo, ["branch", "-D", "--", b]); } catch { /* checked out */ }
 }
 
-export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; ask?: Ask; log?: (s: string) => void };
+export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; ask?: Ask; /** Writes new advice for pieces that changed. Without it, old advice is kept and marked as old. */ advise?: Advise; log?: (s: string) => void };
 
 /** Splits the change, or keeps the split already under review, and works out what to say about each piece. */
-export async function analyze(src: Source, { url, before, reuse, check: check_, cfg = {}, ask = askClaude, log = () => {} }: Options) {
+export async function analyze(src: Source, { url, before, reuse, check: check_, cfg = {}, ask = askClaude, advise, log = () => {} }: Options) {
   const c = readChange(src.repo, src.base, src.head);
   if (!c.units.length) throw new Error("This PR changes nothing.");
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
@@ -73,6 +73,16 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
 
   const review = approvals.length ? statuses(c, plan.pieces, plan.steps.at(-1)!.contents, approvals) : undefined;
 
+  const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
+  if (advise && stale.length) {
+    log(`asking Claude what to check in ${stale.length} changed piece${stale.length === 1 ? "" : "s"}`);
+    try {
+      const text = advicePrompt(src.title, stale.map((i) => { const p = plan.pieces[i], s = review!.pieces[i]; return { number: i + 1, title: p.title, before: p.reason, asked: s.asked?.said ?? [], fresh: s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text}`).join("\n") || "(all of it)", units: c.units.filter((u) => p.units.includes(u.id)) }; }), generated);
+      if (text.length > 600_000) throw new Error("the changes are too large for one request");
+      for (const a of await advise(text)) if (stale.includes(a.piece - 1) && a.reason.trim()) plan.pieces[a.piece - 1] = advised(plan.pieces[a.piece - 1], prints, a.risk, a.reason.trim());
+    } catch (e) { log(`couldn't get new advice, so the old advice is marked as old: ${(e as Error).message}`); }
+  }
+
   let rules = "";
   for (const p of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) { try { rules = utf8(git(c.repo, ["show", `${c.base}:${p}`])); break; } catch { /* try the next place */ } }
 
@@ -80,7 +90,6 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   let parent = c.base;
   const here = `tranche/${src.label}/`;
   tidy(c.repo, here, plan.pieces.length, src.replaces);
-  const prints = edits(c);
   const rows = plan.pieces.map((p, i) => {
     const us = c.units.filter((u) => p.units.includes(u.id)), paths = [...new Set(us.map((u) => u.path))];
     // Advice about an earlier version can be wrong now, so it's kept apart from what is known about this one.
@@ -111,10 +120,11 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   const md = [
     `# ${src.title}`, "", `${url ?? src.from ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...(review ? reviewSummary(review) : []),
+    "What to check in each piece was written by Claude. It can be wrong or miss problems, so read the code too.", "",
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
-      ...(r.review ? describe(r.review, 200) : []), r.purpose, "",
-      ...(r.why ? [`**Review:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...r.paths.map((p) => `- \`${p}\``), "", `See the code: \`${show} ${i + 1}\``, "",
+      ...(r.review && r.review.state !== "changed" ? describe(r.review) : []), r.purpose, "",
+      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- \`${p}\``), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,

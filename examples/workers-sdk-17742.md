@@ -10,7 +10,7 @@ https://github.com/cloudflare/workers-sdk/pull/17742
 
 Patch `@netlify/build-info` so the Netlify Angular runtime plugin can be skipped through the project's environment as well as `process.env`.
 
-**Review:** This patches a third-party dependency, so check that the patched line matches version 11.3.1, that `this.project.getEnv` exists there, and that the lockfile patch hash matches.
+**What to check:** This patches a third-party dependency, so check that the patched line matches version 11.3.1, that `this.project.getEnv` exists there, and that the lockfile patch hash matches.
 
 - `patches/@netlify__build-info@11.3.1.patch`
 - `pnpm-lock.yaml`
@@ -24,7 +24,7 @@ Branch: `tranche/workers-sdk-17742/1`
 
 Move the Next.js export directory check into `static.ts` as `isStaticOutputDirectory` so Angular can reuse it, without changing its behavior.
 
-**Review:** Check that the moved function body is identical apart from its name and export, and that both Next.js call sites use the new name.
+**What to check:** Check that the moved function body is identical apart from its name and export, and that both Next.js call sites use the new name.
 
 - `packages/autoconfig/src/frameworks/next-static-export.ts`
 - `packages/autoconfig/src/frameworks/static.ts`
@@ -37,7 +37,7 @@ Branch: `tranche/workers-sdk-17742/2`
 
 Add a `"static"` level of cf support, pass the detected static site and Worker entry point through, and let a static site supply its own build command.
 
-**Review:** Check that only `true`, or `"static"` with a detected site, passes validation, and that the static site's build command taking priority does not change other frameworks.
+**What to check:** Check that only `true`, or `"static"` with a detected site, passes validation, and that the static site's build command taking priority does not change other frameworks.
 
 - `packages/autoconfig/src/details/index.ts`
 - `packages/autoconfig/src/frameworks/framework-class.ts`
@@ -53,7 +53,7 @@ Branch: `tranche/workers-sdk-17742/3`
 
 Add Angular static site detection and configuration, with its tests, while cf setup for Angular stays disabled.
 
-**Review:** Check that SSR, prerendering, server builds, multi-project workspaces and existing Workers are all rejected, and that the build-info environment override applies only to the cf target (this piece exceeds 300 lines, mostly tests).
+**What to check:** Check that SSR, prerendering, server builds, multi-project workspaces and existing Workers are all rejected, and that the build-info environment override applies only to the cf target (this piece exceeds 300 lines, mostly tests).
 
 - `packages/autoconfig/src/details/framework-detection.ts`
 - `packages/autoconfig/src/frameworks/all-frameworks.ts`
@@ -68,7 +68,7 @@ Branch: `tranche/workers-sdk-17742/4`
 
 Mark Angular as supporting cf for static sites, with end-to-end tests and the release note.
 
-**Review:** This turns on writing configuration into users' projects, so check that the deploy script, single-page application routing and unchanged `angular.json` are what users should get.
+**What to check:** This turns on writing configuration into users' projects, so check that the deploy script, single-page application routing and unchanged `angular.json` are what users should get.
 
 - `.changeset/quiet-clouds-roll.md`
 - `packages/autoconfig/src/frameworks/all-frameworks.ts`

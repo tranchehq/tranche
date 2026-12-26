@@ -46,7 +46,6 @@ Teammates approve pieces by commenting `/tranche approve 1 3`, or ask for change
 
 Nothing is posted to GitHub unless you run `tranche share` or `tranche watch`.
 
-
 You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
 
 ```sh
@@ -67,7 +66,14 @@ tranche approve https://github.com/owner/repo/pull/123 1 3
 tranche changes https://github.com/owner/repo/pull/123 2 --note "max_length is skipped"
 ```
 
-Reviewing a local branch? Use `--repo . --head my-branch` in place of the link, plus `--base main` when you split it.
+**Reviewing a local branch?** Use `main..my-branch` in place of the link, from inside the repository:
+
+```sh
+tranche main..my-branch
+tranche approve main..my-branch 1
+```
+
+This adds local branches named `tranche/...` to your repository, one for each piece. It doesn't change your own branches.
 
 **3. After another push, run it again**
 
@@ -84,10 +90,11 @@ tranche https://github.com/owner/repo/pull/123
 | ⚪ Not reviewed yet | You haven't approved it or asked for changes |
 
 > [!IMPORTANT]
-> Splitting a PR sends its changes to Claude through your own Claude Code login. Check that you're allowed to share the code.
+> Tranche sends the PR's changes to Claude through your own Claude Code login, when it splits the PR and again when pieces change. Check that you're allowed to share the code.
 
 ## Good to know
 
+- The notes on what to check can point to a real bug, but they can also be wrong or miss one. Read the code too.
 - On your own computer, approvals are only visible to you. On GitHub, your whole team sees them.
 - It can split code in any language. Checking that pieces work in order covers Python, JavaScript, TypeScript, Go, Rust, Java, C#, C/C++, PHP and Ruby. [What each check covers](docs/how-it-works.md#languages).
 - It follows direct links between files, not indirect ones.

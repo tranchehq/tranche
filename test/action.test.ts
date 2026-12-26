@@ -53,6 +53,16 @@ test("asking for changes is remembered, so the next push shows only the fix", as
   assert.match(report(), /1 of 2 pieces approved/); assert.equal(w.reactions.at(-1), "+1");
 });
 
+test("every new line is shown when it fits, and there's a link to the rest when it doesn't", async () => {
+  const more = (n: number, wide: number) => L("b") + Array.from({ length: n }, (_, i) => `new${i} = "${"x".repeat(wide)}"\n`).join("") + "last = 1\n";
+  for (const [n, wide, all] of [[300, 5, true], [600, 300, false]] as const) {
+    const { w, say, go, push, report } = world(); await go(0); say("sam", "/tranche approve 2", 60); await go(61); const seen = w.head;
+    push({ "b.py": more(n, wide) }); await go(120);
+    assert.equal(report().includes("+last = 1"), all); assert.equal(/isn't all of it|don't fit here/.test(report()), !all); assert.match(report(), new RegExp(`${n + 1} lines to read`));
+    if (!all) assert.ok(report().includes(`/files/${seen}..${w.head})`));
+  }
+});
+
 test("approvals that shouldn't count don't", async () => {
   const cases: [string, string, number, object, RegExp][] = [
     ["stranger", "/tranche approve 1", 60, {}, /only people with write access/],
