@@ -128,6 +128,12 @@ test("advice is marked as old once its piece changes, and stays marked", () => {
   assert.deepEqual(old(c2, snapshot(c2, regroup(c2, r), r.approvals)), [false, true, false]);
 });
 
+test("a big push is shown in full, however long it is", () => {
+  const { c, r } = start(), long = Array.from({ length: 900 }, (_, i) => `n${i} = ${i}\n`).join(""), s = now(push(c, { "b.py": FIRST["b.py"] + long }), r);
+  const text = s.all.map((x) => describe(x)).flat().join("\n"); assert.equal(text.match(/^\+n\d+ = /gm)?.length, 900); assert.doesNotMatch(text, /isn't all/);
+  assert.match(describe(s.all[1], { max: 10, rest: "Look here." }).join("\n"), /isn't all of it\.\*\* Look here\./);
+});
+
 test("merging the base branch doesn't add reading, but the author's own new lines still show", () => {
   const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join("");
   const c = change({ "b.py": b({}) }, { "b.py": b({ 5: "mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));

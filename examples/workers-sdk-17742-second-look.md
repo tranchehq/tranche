@@ -14,7 +14,7 @@ https://github.com/cloudflare/workers-sdk/pull/17742
 
 Move the Next.js output directory check into `static.ts` as `isStaticOutputDirectory` so Angular can reuse it, with no behaviour change.
 
-**Review:** Check that the moved function body is identical apart from its name and export, including the `.next` and `.cloudflare` exclusions.
+**What to check:** Check that the moved function body is identical apart from its name and export, including the `.next` and `.cloudflare` exclusions.
 
 - `packages/autoconfig/src/frameworks/next-static-export.ts`
 - `packages/autoconfig/src/frameworks/static.ts`
@@ -29,7 +29,7 @@ Branch: `tranche/local-afc37f37/1`
 
 Patch `@netlify/build-info` to read `NETLIFY_ANGULAR_PLUGIN_SKIP` from the project environment as well as `process.env`.
 
-**Review:** Check that `this.project.getEnv` exists in version 11.3.1, that the `process.env` fallback still works, and that the lockfile patch hash matches.
+**What to check:** Check that `this.project.getEnv` exists in version 11.3.1, that the `process.env` fallback still works, and that the lockfile patch hash matches.
 
 - `patches/@netlify__build-info@11.3.1.patch`
 - `pnpm-lock.yaml`
@@ -45,7 +45,7 @@ Branch: `tranche/local-afc37f37/2`
 
 Add a `"static"` value for `supportsCf` and pass the detected static site into target validation, before any framework uses it.
 
-**Review:** Check that every `supportsCf` consumer treats `"static"` correctly rather than as merely truthy, and that no framework's current behaviour changes.
+**What to check:** Check that every `supportsCf` consumer treats `"static"` correctly rather than as merely truthy, and that no framework's current behaviour changes.
 
 - `packages/autoconfig/src/details/index.ts`
 - `packages/autoconfig/src/frameworks/index.ts`
@@ -62,7 +62,7 @@ Branch: `tranche/local-afc37f37/3`
 
 Let a static site supply its own build command, pass the Worker entry point when details are edited, and widen the `angular.json` types ahead of Angular detection.
 
-**Review:** Check that passing `wranglerMain` on edited details does not change other frameworks unexpectedly, and that the new `architect` assertion cannot fail for projects Wrangler sets up today.
+**What to check:** Check that passing `wranglerMain` on edited details does not change other frameworks unexpectedly, and that the new `architect` assertion cannot fail for projects Wrangler sets up today.
 
 - `packages/autoconfig/src/details/index.ts`
 - `packages/autoconfig/src/frameworks/angular.ts`
@@ -106,7 +106,7 @@ packages/autoconfig/tests/frameworks/angular.test.ts:48
 
 Add Angular static site detection, its Worker settings and the build-info environment wiring, with tests, while cf still rejects Angular.
 
-**Review:** Check that SSR, server, prerender, multi-project and existing-Worker setups are never classified as static and that Wrangler-target detection is unchanged (over 300 lines because the single 252-line test unit stays with the code it tests).
+**What to check:** Check that SSR, server, prerender, multi-project and existing-Worker setups are never classified as static and that Wrangler-target detection is unchanged (over 300 lines because the single 252-line test unit stays with the code it tests).
 
 - `packages/autoconfig/src/details/framework-detection.ts`
 - `packages/autoconfig/src/frameworks/all-frameworks.ts`
@@ -123,7 +123,7 @@ Branch: `tranche/local-afc37f37/5`
 
 Mark Angular as supporting static sites on cf, with end-to-end tests and a changeset.
 
-**Review:** Check that this switch exposes only detected static apps to cf setup, and that the resulting deploy script, output directory and single-page routing are correct without editing `angular.json`.
+**What to check:** Check that this switch exposes only detected static apps to cf setup, and that the resulting deploy script, output directory and single-page routing are correct without editing `angular.json`.
 
 - `.changeset/quiet-clouds-roll.md`
 - `packages/autoconfig/src/frameworks/all-frameworks.ts`
