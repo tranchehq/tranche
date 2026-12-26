@@ -134,6 +134,12 @@ test("a big push is shown in full, however long it is", () => {
   assert.match(describe(s.all[1], { max: 10, rest: "Look here." }).join("\n"), /isn't all of it\.\*\* Look here\./);
 });
 
+test("when a push throws out most of what was approved, only what's left has to be read", () => {
+  const big = Array.from({ length: 200 }, (_, i) => `old${i} = ${i}\n`).join(""), c = change(START, { ...FIRST, "a.py": body("a").join("") + big }), r = approve(snapshot(c, byFile(c)), [1, 2, 3], "Sam", "2026-01-02T00:00:00Z");
+  const s = now(push(c, { "a.py": body("a").join("") + "small = 1\n" }), r).all[0], said = describe(s).join("\n");
+  assert.equal(s.state, "changed"); assert.equal(unread(s), 1); assert.match(said, /\+small = 1/); assert.doesNotMatch(said, /old7 /); assert.match(said, /`a\.py` has been changed or taken out/);
+});
+
 test("merging the base branch doesn't add reading, but the author's own new lines still show", () => {
   const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join("");
   const c = change({ "b.py": b({}) }, { "b.py": b({ 5: "mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
