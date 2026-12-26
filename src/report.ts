@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LABEL, type Ai } from "./ai.ts";
+import { LABEL, type Choice } from "./choice.ts";
 import { basicCheckLines } from "./check.ts";
 import { git, latin1, utf8 } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
@@ -56,18 +56,18 @@ function tidy(repo: string, here: string, count: number, replaces?: RegExp) {
   for (const b of mine) if (b.startsWith(here) ? Number(b.slice(here.length)) > count : replaces?.test(b)) try { git(repo, ["branch", "-D", "--", b]); } catch { /* checked out */ }
 }
 
-export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; ai?: Ai; /** Used in place of `ai` by the tests. */ ask?: Ask; /** Writes new advice for pieces that changed. Without it, old advice is kept and marked as old. */ advise?: Advise; log?: (s: string) => void };
+export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; to?: Choice; /** Used in place of `to` by the tests. */ ask?: Ask; /** Writes new advice for pieces that changed. Without it, old advice is kept and marked as old. */ advise?: Advise; log?: (s: string) => void };
 
 /** Splits the change, or keeps the split already under review, and works out what to say about each piece. */
-export async function analyze(src: Source, { url, before, reuse, check: check_, cfg = {}, ai = "claude", ask, advise, log = () => {} }: Options) {
+export async function analyze(src: Source, { url, before, reuse, check: check_, cfg = {}, to = { ai: "claude" }, ask, advise, log = () => {} }: Options) {
   const c = readChange(src.repo, src.base, src.head);
   if (!c.units.length) throw new Error("This PR changes nothing.");
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
   const all = size(c.units), generated = generatedFiles(c), approvals = before?.approvals ?? [];
   log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; ${reuse && before ? "keeping the pieces you know" : "planning"}`);
-  need([...(reuse || ask ? [] : [ai]), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
+  need([...(reuse || ask || to.ai === "ollama" ? [] : [to.ai]), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
   await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
-  const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask ?? askFor(ai), log, generated);
+  const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask ?? askFor({ ...to, about: src.label }), log, generated);
 
   const headTree = git(c.repo, ["rev-parse", `${c.head}^{tree}`]).trim();
   if (plan.steps.at(-1)!.tree !== headTree) throw new Error("The pieces do not add up to the original PR, so nothing was created.");
@@ -76,7 +76,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
 
   const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
   if (advise && stale.length) {
-    log(`asking ${LABEL[ai]} what to check in ${stale.length} changed piece${stale.length === 1 ? "" : "s"}`);
+    log(`asking ${LABEL[to.ai]} what to check in ${stale.length} changed piece${stale.length === 1 ? "" : "s"}`);
     try {
       const text = advicePrompt(src.title, stale.map((i) => { const p = plan.pieces[i], s = review!.pieces[i]; return { number: i + 1, title: p.title, before: p.reason, asked: s.asked?.said ?? [], fresh: s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text}`).join("\n") || "(all of it)", units: c.units.filter((u) => p.units.includes(u.id)) }; }), generated);
       if (text.length > 600_000) throw new Error("the changes are too large for one request");

@@ -34,7 +34,9 @@ Use `--ai claude`, `--ai copilot` or `--ai ollama`, or set `TRANCHE_AI` to use t
 
 - **Claude Code** uses the `sonnet` model unless you choose another.
 - **GitHub Copilot** chooses a model itself unless you name one that your plan includes. Copilot CLI may keep its own history of the prompts, in `~/.copilot`.
-- **Ollama** has no default, so set `TRANCHE_MODEL`. Tranche refuses models that run on Ollama's servers, and stops if a PR is too big for the model. `OLLAMA_HOST` can point to another computer, and then the changes are sent there.
+- **Ollama** has no default, so set `TRANCHE_MODEL`. Tranche refuses models that run on Ollama's servers, and stops if a PR is too big for the model. `OLLAMA_HOST` can point to another computer, and then the changes are sent there. A company can [lock everyone to its own model](private.md).
+
+`tranche where` shows which AI is used and the latest requests. They are noted in `~/.tranche/requests.jsonl`, without any code.
 
 In one test, on a 500-line change with two bugs added on purpose, Claude and Copilot named both. A small open model (`qwen3.5:4b` on a Mac with 8 GB of memory) made a valid split in about 7 minutes but named neither. It also wrote that one piece had "no risk", so don't treat a calm note as an all-clear.
 
