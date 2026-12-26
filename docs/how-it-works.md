@@ -1,6 +1,6 @@
 # How Tranche works
 
-Claude suggests the split. Plain code checks it.
+An AI suggests the split. Plain code checks it. This page says Claude, the default, but [other AIs](#choosing-the-ai) do the same job.
 
 ## Splitting a PR
 
@@ -27,6 +27,16 @@ When a piece has new lines, Claude writes new advice for it. If that doesn't wor
 Reports on your computer show every new line. GitHub limits how long a comment can be, so a very big push may be cut short there. The report says so and links to the rest.
 
 A decision covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split with fresh advice, and keeps your decisions. To undo an approval, run `tranche changes` on that piece.
+
+## Choosing the AI
+
+Use `--ai claude`, `--ai copilot` or `--ai ollama`, or set `TRANCHE_AI` to use the same one every time. `TRANCHE_MODEL` picks the model. Each one gets the PR's changes and no tools.
+
+- **Claude Code** uses the `sonnet` model unless you choose another.
+- **GitHub Copilot** chooses a model itself unless you name one that your plan includes. Copilot CLI may keep its own history of the prompts, in `~/.copilot`.
+- **Ollama** has no default, so set `TRANCHE_MODEL`. Tranche refuses models that run on Ollama's servers, and stops if a PR is too big for the model. `OLLAMA_HOST` can point to another computer, and then the changes are sent there.
+
+In one test, on a 500-line change with two bugs added on purpose, Claude and Copilot named both. A small open model (`qwen3.5:4b` on a Mac with 8 GB of memory) made a valid split in about 7 minutes but named neither. It also wrote that one piece had "no risk", so don't treat a calm note as an all-clear.
 
 ## Languages
 
@@ -57,10 +67,10 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 | `--repo ../my-repo --base main --head my-branch` | The same, from another folder |
 | `--check "npm test"` | Runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust. |
 | `--note "why"` | With `tranche changes`: what needs to change |
-| `--replan` | Asks Claude for a new split and keeps your approvals |
+| `--ai copilot` | Uses [another AI](#choosing-the-ai) |
+| `--replan` | Asks for a new split and keeps your approvals |
 
 - To mark more paths as sensitive, add a `tranche.json` where you run it: `{ "careful": ["^src/ledger/"] }`
-- `TRANCHE_MODEL` changes the Claude model. The default is `sonnet`.
 - Reports, downloads and approvals are saved in `~/.tranche`. `TRANCHE_HOME` changes that folder.
 - `tranche show` prints one piece's code. Each piece is also a local Git branch, `tranche/<name>/<number>`, built on the one before. Tranche removes its own old branches when the change is updated.
 

@@ -4,9 +4,10 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { AIS, spent, type Ai } from "./ai.ts";
 import { main as actionMain, planComment } from "./action.ts";
 import { git, utf8, withInput } from "./git.ts";
-import { askAdvice, spent } from "./plan.ts";
+import { adviseWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
 import { approve, load, save, snapshot } from "./review.ts";
 import type { Config } from "./risk.ts";
@@ -25,8 +26,9 @@ tranche watch <owner/repo>       do both by itself for big PRs you open or are a
 
   --note "<why>"        for changes: what needs to change
   --min-lines 300       for watch: skip smaller PRs
+  --ai copilot          use GitHub Copilot instead of Claude. For an open model on your computer: ollama
   --version
-  --replan              ask Claude for a new split (approvals are kept)
+  --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
 Only share and watch post anything to GitHub.`;
 const quote = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
@@ -53,16 +55,16 @@ function share(url: string): string {
   return gh([`repos/${owner}/${name}/issues/${num}/comments`, "--input", "-", "--jq", ".html_url"], JSON.stringify({ body: planComment(saved) }));
 }
 
-async function watch(repo: string, minLines: number) {
+async function watch(repo: string, minLines: number, ai: Ai) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !(minLines > 0)) throw new Error("Tell it which repo to watch: tranche watch owner/repo");
-  need(["git", "gh", "claude"]); needSetup(repo);
+  need(["git", "gh", ai]); needSetup(repo);
   const h = hub(repo), seen = new Set<string>();
   log(`watching ${repo} for PRs of ${minLines}+ lines that ${h.me} opened or was asked to review. Press Ctrl+C to stop.`);
   for (;;) {
     try {
       await look(h, seen, minLines, async (n) => {
         const url = `https://github.com/${repo}/pull/${n}`, src = fetchPr(url);
-        const { c, plan } = await analyze(src, { url, log });
+        const { c, plan } = await analyze(src, { url, ai, log });
         save(reviewFile(prKey(url)), snapshot(c, plan.pieces));
         log(`#${n}: ${plan.pieces.length} pieces, shared at ${share(url)}`);
       }, log);
@@ -72,7 +74,7 @@ async function watch(repo: string, minLines: number) {
 }
 
 async function main() {
-  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, help: { type: "boolean" } } });
+  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
   // main..my-branch, in the repository this is run from.
   const at = ["approve", "changes", "show"].includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
   if (range && !v.repo) {
@@ -80,6 +82,8 @@ async function main() {
     [, v.base, v.head] = range;
     positionals.splice(at, 1);
   }
+  const ai = (v.ai || process.env.TRANCHE_AI || "claude") as Ai;
+  if (!AIS.includes(ai)) throw new Error(`choose one of these for --ai: ${AIS.join(", ")}`);
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
   if (["approve", "changes", "show"].includes(positionals[0])) {
@@ -99,7 +103,7 @@ async function main() {
     return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
-  if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300));
+  if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), ai);
   if (positionals[0] === "github-action") return actionMain();
   if (positionals[0]) parsePr(positionals[0]);
   need(positionals[0] ? ["git", "gh"] : ["git"]);
@@ -115,7 +119,7 @@ async function main() {
   const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
   const cfgPath = join(process.cwd(), "tranche.json");
   const cfg: Config = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-  const { c, plan, rows, md } = await analyze(src, { url: positionals[0], before, reuse: approvals.length > 0 && !v.replan, check: v.check, cfg, advise: askAdvice, log });
+  const { c, plan, rows, md } = await analyze(src, { url: positionals[0], before, reuse: approvals.length > 0 && !v.replan, check: v.check, cfg, ai, advise: adviseWith(ai), log });
   mkdirSync(join(DATA, "reports"), { recursive: true });
   const file = join(DATA, "reports", src.label);
   writeFileSync(file + ".md", md);
