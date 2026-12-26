@@ -102,7 +102,7 @@ An AI suggests the split and writes the notes on what to check. Ordinary code do
 | [GitHub Copilot CLI](https://github.com/github/copilot-cli) | Add `--ai copilot` | Uses your Copilot credits |
 | An open model with [Ollama](https://ollama.com) | Add `--ai ollama`, and set `TRANCHE_MODEL` to its name | Runs on your computer. Small models are slow and give much weaker notes. |
 
-[More about each one](docs/how-it-works.md#choosing-the-ai).
+[More about each one](docs/how-it-works.md#choosing-the-ai). To see where your code is sent, run `tranche where`. Companies can [lock Tranche to a model they run themselves](docs/private.md).
 
 ## Good to know
 

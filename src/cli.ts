@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { AIS, spent, type Ai } from "./ai.ts";
+import { spent } from "./ai.ts";
+import { choose, where, type Choice } from "./choice.ts";
 import { main as actionMain, planComment } from "./action.ts";
 import { git, utf8, withInput } from "./git.ts";
 import { adviseWith } from "./plan.ts";
@@ -23,6 +24,8 @@ tranche share <github PR link>   comment the split on the PR, so your team can a
 For a local branch, use main..my-branch in place of the link, or --repo <path> --base <ref> --head <branch> from another folder.
 
 tranche watch <owner/repo>       do both by itself for big PRs you open or are asked to review
+
+tranche where                    which AI your code is sent to, and what was sent
 
   --note "<why>"        for changes: what needs to change
   --min-lines 300       for watch: skip smaller PRs
@@ -55,16 +58,16 @@ function share(url: string): string {
   return gh([`repos/${owner}/${name}/issues/${num}/comments`, "--input", "-", "--jq", ".html_url"], JSON.stringify({ body: planComment(saved) }));
 }
 
-async function watch(repo: string, minLines: number, ai: Ai) {
+async function watch(repo: string, minLines: number, to: Choice) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !(minLines > 0)) throw new Error("Tell it which repo to watch: tranche watch owner/repo");
-  need(["git", "gh", ai]); needSetup(repo);
+  need(["git", "gh", ...(to.ai === "ollama" ? [] : [to.ai])]); needSetup(repo);
   const h = hub(repo), seen = new Set<string>();
   log(`watching ${repo} for PRs of ${minLines}+ lines that ${h.me} opened or was asked to review. Press Ctrl+C to stop.`);
   for (;;) {
     try {
       await look(h, seen, minLines, async (n) => {
         const url = `https://github.com/${repo}/pull/${n}`, src = fetchPr(url);
-        const { c, plan } = await analyze(src, { url, ai, log });
+        const { c, plan } = await analyze(src, { url, to, log });
         save(reviewFile(prKey(url)), snapshot(c, plan.pieces));
         log(`#${n}: ${plan.pieces.length} pieces, shared at ${share(url)}`);
       }, log);
@@ -82,10 +85,10 @@ async function main() {
     [, v.base, v.head] = range;
     positionals.splice(at, 1);
   }
-  const ai = (v.ai || process.env.TRANCHE_AI || "claude") as Ai;
-  if (!AIS.includes(ai)) throw new Error(`choose one of these for --ai: ${AIS.join(", ")}`);
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
+  const to = choose(v.ai);
+  if (positionals[0] === "where") return console.log(where(to));
   if (["approve", "changes", "show"].includes(positionals[0])) {
     const doing = positionals[0];
     const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).map(Number);
@@ -103,7 +106,7 @@ async function main() {
     return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
-  if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), ai);
+  if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to);
   if (positionals[0] === "github-action") return actionMain();
   if (positionals[0]) parsePr(positionals[0]);
   need(positionals[0] ? ["git", "gh"] : ["git"]);
@@ -119,7 +122,7 @@ async function main() {
   const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
   const cfgPath = join(process.cwd(), "tranche.json");
   const cfg: Config = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-  const { c, plan, rows, md } = await analyze(src, { url: positionals[0], before, reuse: approvals.length > 0 && !v.replan, check: v.check, cfg, ai, advise: adviseWith(ai), log });
+  const { c, plan, rows, md } = await analyze(src, { url: positionals[0], before, reuse: approvals.length > 0 && !v.replan, check: v.check, cfg, to, advise: adviseWith({ ...to, about: src.label }), log });
   mkdirSync(join(DATA, "reports"), { recursive: true });
   const file = join(DATA, "reports", src.label);
   writeFileSync(file + ".md", md);
