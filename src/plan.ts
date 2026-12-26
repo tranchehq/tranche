@@ -18,13 +18,20 @@ const SCHEMA = { type: "object", required: ["pieces"], properties: { pieces: { t
 export const spent = { usd: 0 };
 
 /** Runs the local Claude Code CLI with no tools, so text inside a PR can't make it do anything. */
+/**
+ * Claude Code adds the contents of any file named like @this/path to the prompt, even with every tool off. A PR could
+ * use that to read files on the reviewer's computer, so the sign is swapped for a lookalike on the way in and back on the way out.
+ */
+export const noMentions = (s: string) => s.replaceAll("@", "\uFF20");
+const mentions = <T>(x: T): T => JSON.parse(JSON.stringify(x).replaceAll("\uFF20", "@"));
+
 const claude = <T>(prompt: string, schema: object) => new Promise<T>((ok, fail) => {
   const args = ["-p", "--model", process.env.TRANCHE_MODEL || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(schema)];
-  const p = withInput(prompt, (stdin) => spawn("claude", args, { cwd: tmpdir(), timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
+  const p = withInput(noMentions(prompt), (stdin) => spawn("claude", args, { cwd: tmpdir(), timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
   let out = "", err = "";
   p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d)); p.on("error", fail);
   p.on("close", () => {
-    try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output) throw new Error(r.result); ok(r.structured_output); }
+    try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output) throw new Error(r.result); ok(mentions(r.structured_output)); }
     catch (e) { fail(new Error(`Claude gave no usable answer: ${(e as Error).message} ${err.slice(0, 300)}`)); }
   });
 });
