@@ -92,6 +92,8 @@ export type Status = {
   state: "unreviewed" | "approved" | "recheck" | "changed" | "waiting";
   /** Who approved it, or why it needs another look. */
   notes: string[];
+  /** The base branch also changed these files, and those lines were left out of `fresh`. */
+  base?: boolean;
   /** Changed files this piece relies on, and the pieces that show what changed in them. */
   because?: string[]; see?: number[];
   /** Who asked for changes the last time this was read, and what they said. */
@@ -109,17 +111,24 @@ function changedPaths(c: Change, old: string): string[] | null {
 export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; gone: string[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
   const facts = factsFor(contents), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
-  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), diffs = new Map<string, Map<string, { at: number; text: string }[]> | null>();
+  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Set<string>(), diffs = new Map<string, Map<string, { at: number; text: string }[]> | null>();
+  const HUNKS = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@.*\n((?:[-+\\].*\n?)*)/gm, hunksOf = (from: string, to: string) => [...git(c.repo, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", from, to]).matchAll(HUNKS)];
+  /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
+  const baseEdits = (path: string, head: string): string[] => {
+    try { const was = git(c.repo, ["merge-base", head, c.base]).trim(); return was === c.base ? [] : hunksOf(`${was}:${path}`, `${c.base}:${path}`).map((h) => h[3]); } catch { return []; }
+  };
   /** What differs from the last version of a file that was read completely, shared out among its unread edits. Null if there was none. */
   const compare = (path: string): Map<string, { at: number; text: string }[]> | null => {
     const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1), open = c.units.filter((u) => u.path === path && isOpen(u));
     if (!last || (!last.whole && seen.filter((a) => a.head === last.head).length !== last.of)) return null;
     try {
-      const diff = git(c.repo, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", last.blob, es.get(open[0].id)!.blob]), parts = new Map<string, { at: number; text: string }[]>(open.map((u) => [u.id, []])), now = lines(c.blob(es.get(open[0].id)!.blob));
-      const hunks = [...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@.*\n(?:[-+\\].*\n?)*/gm)];
+      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last.head), parts = new Map<string, { at: number; text: string }[]>(open.map((u) => [u.id, []])), now = lines(c.blob(es.get(open[0].id)!.blob));
       if (!hunks.length && last.blob !== es.get(open[0].id)!.blob) return null;
       for (const h of hunks) {
         const count = +(h[2] ?? 1), from = +h[1], to = from + Math.max(0, +(h[2] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
+        // Merging or rebasing brings in edits the PR didn't make. Leave out the ones that match exactly and touch none of the PR's lines.
+        const same = theirs.indexOf(h[3]);
+        if (same >= 0 && !c.units.some((u) => u.path === path && gap(u) === 0)) { theirs.splice(same, 1); fromBase.add(path); continue; }
         parts.get(open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id)!.push({ at: Math.max(1, from), text: around(h[0], now, from, count) });
       }
       return parts;
@@ -142,7 +151,11 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     if (!got.length && !read.length) return { state: "unreviewed", notes: [], fresh: [] };
     const asks = (got.some((a) => a.asks !== undefined) ? got : read.filter((a) => a.when === read.at(-1)!.when)).filter((a) => a.asks !== undefined);
     const asked = asks.length ? { asked: { by: [...new Set(asks.map((a) => a.by))].join(", "), said: [...new Set(asks.map((a) => a.asks!))].filter(Boolean) } } : {};
-    if (got.length < us.length) return { state: "changed", notes: by, fresh: us.filter(isOpen).map(fresh), ...asked };
+    if (got.length < us.length) {
+      const unread = us.filter(isOpen).map(fresh), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].some((x) => fromBase.has(x));
+      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, base, ...asked };
+      return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
+    }
     // The edits are identical. Now see whether code they rely on moved underneath them.
     const mine = new Set(us.map((u) => u.path)), moved = new Set<string>();
     for (const head of new Set(got.map((a) => a.head))) {
@@ -182,5 +195,5 @@ export function describe(s: Status, max = 80, clean = (x: string) => x): string[
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
   const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n"), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
-  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, fence + "diff", ...text.slice(0, max), ...(cut ? [`... ${text.length - max} more lines in this piece`] : []), fence, ""];
+  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base ? ["Edits that only came from the base branch are left out.", ""] : []), fence + "diff", ...text.slice(0, max), ...(cut ? [`... ${text.length - max} more lines in this piece`] : []), fence, ""];
 }

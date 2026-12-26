@@ -20,6 +20,8 @@ Once you've approved pieces or asked for changes, the next report keeps the same
 - **Needs changes**: you asked for changes, and the piece is still the same.
 - **Not reviewed yet**
 
+Edits that only came from merging or rebasing onto the base branch aren't listed as new lines. If they're right next to the PR's own edits, the piece is marked **Check again**.
+
 Claude's advice is written once, for the first version. When a piece changes, its advice is marked as old, because it may describe something already fixed.
 
 A decision covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split with fresh advice, and keeps your decisions. To undo an approval, run `tranche changes` on that piece.
