@@ -17,7 +17,7 @@ export type Schema = { type?: string; required?: string[]; properties?: Record<s
 export const spent = { usd: 0 };
 
 /**
- * Claude Code and Copilot add the contents of any file named like @this/path to the prompt, even with every tool off. A PR
+ * Claude Code adds the contents of any file named like @this/path to the prompt, even with every tool off, and Copilot can too. A PR
  * could use that to read files on the reviewer's computer, so the sign is swapped for a lookalike on the way in and back on the way out.
  */
 export const noMentions = (s: string) => s.replaceAll("@", "\uFF20");

@@ -2,7 +2,7 @@
 
 One person splits the PR on their computer. The rest happens on the pull request: teammates approve pieces by commenting, and Tranche updates the plan after every push.
 
-GitHub never needs a Claude login or API key. Claude is only used for the first split, through the Claude Code login of whoever makes it.
+GitHub never needs an AI login or API key. AI is only used on the computer of whoever splits the PR, through [the AI they choose](how-it-works.md#choosing-the-ai).
 
 ## Set it up
 
@@ -53,7 +53,7 @@ tranche watch owner/repo
 
 While this is running, Tranche checks the repository every minute. When you open a PR of 300 or more lines, or are asked to review one, it splits it and shares the plan. `--min-lines 500` changes the size.
 
-- It uses your Claude Code login, on your computer, so it stops when your computer sleeps or you close it. It catches up when you start it again.
+- It uses your own AI login, on your computer, so it stops when your computer sleeps or you close it. It catches up when you start it again.
 - It leaves other people's PRs alone unless they ask you to review. Each teammate can run their own.
 - It skips drafts and PRs that already have a plan.
 
@@ -71,7 +71,7 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 
 ## Safety
 
-- Tranche reads the PR's changes but never runs its code. Splitting sends them to Claude, including when `watch` does it.
+- Tranche reads the PR's changes but never runs its code. Splitting sends them to the AI you choose, including when `watch` does it.
 - It needs permission to read code and to comment on pull requests, and nothing else.
 - The plan's wording comes from whoever shared it, and the plan shows their name. Tranche checks the edits itself, so a plan can't hide any.
 - Approvals are stored inside Tranche's comment. Anyone who can edit that comment could change them.

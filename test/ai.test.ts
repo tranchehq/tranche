@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { askFor } from "../src/plan.ts";
 import { askAi, ollamaUrl, readJson, type Schema } from "../src/ai.ts";
 
 const SCHEMA: Schema = { type: "object", required: ["pieces"], properties: { pieces: { type: "array", minItems: 1, items: { type: "object", required: ["title", "risk"], properties: { title: { type: "string" }, risk: { enum: ["low", "high"] } } } } } };
@@ -52,6 +53,14 @@ test("an open model gets enough room, and prompts stay on this computer", async 
     why = "length"; await assert.rejects(ask("big"), /ran out of room/);
     server.close(); server.closeAllConnections(); await assert.rejects(ask("big"), /isn't running/);
   } finally { server.close(); for (const [k, v] of Object.entries({ OLLAMA_HOST, TRANCHE_MODEL })) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+});
+
+test("extra words around an edit's name are dropped", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tranche-ai-test-")), path = process.env.PATH;
+  writeFileSync(join(dir, "copilot"), `#!/usr/bin/env node
+process.stdin.resume().on("end", () => console.log(JSON.stringify({ pieces: [{ title: "t", purpose: "p", risk: "low", reason: "r", units: ["[u1] edit a.go (+1 -0)", "u22", "u3 (b.go)", "other"] }] })));`, { mode: 0o755 });
+  process.env.PATH = dir + delimiter + path;
+  try { assert.deepEqual((await askFor("copilot")("p", []))[0].units, ["u1", "u22", "u3", "other"]); } finally { process.env.PATH = path; }
 });
 
 test("Ollama's address is read the way Ollama reads it", () => {

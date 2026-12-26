@@ -46,7 +46,7 @@ Teammates approve pieces by commenting `/tranche approve 1 3`, or ask for change
 
 Nothing is posted to GitHub unless you run `tranche share` or `tranche watch`.
 
-You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
+You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code) ([or another AI](#choose-the-ai)), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
 
 ```sh
 npm install -g github:tranchehq/tranche
@@ -90,7 +90,19 @@ tranche https://github.com/owner/repo/pull/123
 | ⚪ Not reviewed yet | You haven't approved it or asked for changes |
 
 > [!IMPORTANT]
-> Tranche sends the PR's changes to Claude through your own Claude Code login, when it splits the PR and again when pieces change. Check that you're allowed to share the code.
+> Tranche sends the PR's changes to the AI you choose, when it splits the PR and again when pieces change. Check that you're allowed to share the code. With an open model on your own computer, they aren't sent to an AI company.
+
+## Choose the AI
+
+An AI suggests the split and writes the notes on what to check. Ordinary code does the rest, so no AI can lose part of a PR.
+
+| AI | How to use it | Good to know |
+| --- | --- | --- |
+| Claude Code | The default | Uses your Claude Code login |
+| [GitHub Copilot CLI](https://github.com/github/copilot-cli) | Add `--ai copilot` | Uses your Copilot credits |
+| An open model with [Ollama](https://ollama.com) | Add `--ai ollama`, and set `TRANCHE_MODEL` to its name | Runs on your computer. Small models are slow and give much weaker notes. |
+
+[More about each one](docs/how-it-works.md#choosing-the-ai).
 
 ## Good to know
 
