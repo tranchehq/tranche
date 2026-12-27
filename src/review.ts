@@ -21,7 +21,7 @@ type Mark = Edit & {
 };
 type SavedPiece = Omit<Piece, "units"> & { edits: Edit[] };
 /** `approvals` holds every mark, including requests for changes. `commits` are the pieces as last reported, on this computer. */
-export type Review = { head: string; pieces: SavedPiece[]; approvals: Mark[]; commits?: string[] };
+export type Review = { head: string; pieces: SavedPiece[]; approvals: Mark[]; commits?: string[]; title?: string };
 
 export const load = (file: string): Review | undefined => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined);
 export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(r, null, 1)); }
