@@ -10,6 +10,18 @@ An AI suggests the split. Plain code checks it. This page says Claude, the defau
 4. In [the languages it can read](#languages), code also checks that no piece uses something before it's added or after it's removed. Pieces that fail are joined.
 5. If a piece is over 300 lines and can be divided, Claude gets one more try. The new split is kept only if it passes the same checks.
 
+## Looking harder with `--deep`
+
+`tranche <link or branch> --deep` has the AI read each piece again, only to look for bugs. What it finds is listed under **Possible bugs**, with where it is and what goes wrong.
+
+- It gets every line of the piece, and the rest of each file the piece edits if that's under 80,000 characters. A normal run sends only the changes, and only the first 260 lines of each edit.
+- It makes one request per piece, or more if the piece is very long. Generated files are skipped.
+- If you already split this version, it keeps that split. Pieces you approved, or that were already read like this, are skipped. `--replan` starts over.
+- After a push, old findings stay and are marked as old. Add `--deep` again to read the pieces that changed.
+- It can raise a piece's risk, never lower it.
+
+In a small test on 7 AI-written PRs with 171 bugs their authors fixed later, it named 32 of them, and a normal run named 6. It still missed most, and we haven't checked how many of its other findings are real. The matches were checked by AI, not by a person.
+
 ## After another push
 
 Once you've approved pieces or asked for changes, the next report keeps the same pieces and marks each one. Code works out the marks, not Claude:

@@ -44,8 +44,10 @@ export function edits(c: Change): Map<string, Edit> {
 }
 
 const digest = (es: Edit[]) => createHash("sha256").update(es.map((e) => e.print).sort().join()).digest("hex").slice(0, 16);
+/** Says which edits a piece has now. */
+export const version = (p: Piece, es: Map<string, Edit>) => digest(p.units.map((id) => es.get(id)!));
 /** Whether a piece changed after its advice was written, so the advice may no longer be true. */
-export const outdated = (p: Piece, es: Map<string, Edit>) => !!p.about && p.about !== digest(p.units.map((id) => es.get(id)!));
+export const outdated = (p: Piece, es: Map<string, Edit>) => !!p.about && p.about !== version(p, es);
 
 export function snapshot(c: Change, pieces: Piece[], approvals: Mark[] = []): Review {
   const es = edits(c);
@@ -71,7 +73,7 @@ export const UNRATED = "Nobody has described or rated these files yet, so read t
 /** Whether a piece has advice about the code as it is now. */
 export const unadvised = (p: Piece, es: Map<string, Edit>) => outdated(p, es) || p.reason.includes(UNRATED);
 /** Marks advice as being about the edits a piece has now. */
-export const advised = (p: Piece, es: Map<string, Edit>, risk: string, reason: string): Piece => ({ ...p, risk, reason, about: digest(p.units.map((id) => es.get(id)!)) });
+export const advised = (p: Piece, es: Map<string, Edit>, risk: string, reason: string): Piece => ({ ...p, risk, reason, about: version(p, es) });
 
 /** Puts a new version of the PR into the pieces already under review, so they don't shift between pushes. */
 export function regroup(c: Change, r: Review): Piece[] {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { git, utf8 } from "./git.ts";
-import { analyze, BADGE, fetchPr, type Source } from "./report.ts";
+import { analyze, BADGE, bugList, fetchPr, type Source } from "./report.ts";
 import { approve, describe, snapshot, unread, type Review } from "./review.ts";
 
 /** Everything Tranche remembers about a PR. It travels inside Tranche's own comment, so there is no server. */
@@ -35,7 +35,7 @@ function readPlan(body: string): Review | undefined {
   const x = unpack(body.slice(body.indexOf("\n") + 1)) as unknown as Review | undefined, text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
   if (!x || !Array.isArray(x.pieces) || !x.pieces.length || x.pieces.length > 50) return undefined;
   const pieces = x.pieces.map((p) => ({
-    title: text(p?.title, 120) || "Untitled", purpose: text(p?.purpose, 1000), reason: text(p?.reason, 1000), ...(p?.about ? { about: text(p.about, 16) } : {}), risk: ["low", "medium", "high"].includes(p?.risk) ? p.risk : "high",
+    title: text(p?.title, 120) || "Untitled", purpose: text(p?.purpose, 1000), reason: text(p?.reason, 1000), ...(p?.about ? { about: text(p.about, 16) } : {}), ...(Array.isArray(p?.bugs) ? { bugs: p.bugs.slice(0, 20).map((b) => text(b, 600)).filter(Boolean) } : {}), ...(p?.read ? { read: text(p.read, 17) } : {}), risk: ["low", "medium", "high"].includes(p?.risk) ? p.risk : "high",
     edits: (Array.isArray(p?.edits) ? p.edits : []).map((e) => ({ print: text(e?.print, 80), path: text(e?.path, 4096), at: Number(e?.at) || 0, blob: "", of: 0 })),
   }));
   return { head: text(x.head, 64), pieces, approvals: [] };
@@ -73,7 +73,7 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
     ...(detail >= 0 ? rows.flatMap((x, i) => [
       `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
       ...(x.review && x.review.state !== "unreviewed" ? describe(x.review, { max: detail, clean: safe, rest: `[See every change since it was last read](${url}/files/${x.review.from}..${c.head})` }) : []),
-      safe(x.purpose), "", ...(x.why ? [`**Check:** ${safe(x.why)}`, ""] : []), ...(x.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${safe(x.oldAdvice)}`, ""] : []),
+      safe(x.purpose), "", ...(x.why ? [`**Check:** ${safe(x.why)}`, ""] : []), ...(x.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${safe(x.oldAdvice)}`, ""] : []), ...bugList(x, safe),
       ...x.paths.slice(0, 15).map((p) => file(x, p)), ...(x.paths.length > 15 ? [`- and ${x.paths.length - 15} more files`] : []), "", "</details>", "",
     ]) : ["The details are too long for a GitHub comment. Run Tranche on your computer to see them.", ""]),
     "**After you've read a piece,** comment `/tranche approve 1` (or several: `1 3`). If it isn't right, comment `/tranche changes 1: what to fix`, and the next push shows only what's new.", "",
