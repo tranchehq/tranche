@@ -66,6 +66,14 @@ tranche approve https://github.com/owner/repo/pull/123 1 3
 tranche changes https://github.com/owner/repo/pull/123 2 --note "max_length is skipped"
 ```
 
+**Send it back to the AI.** Add `--fix`, and Claude fixes the piece on a branch of its own. You see only what it changed, and a warning if it touched anything you didn't send back. It can't run commands or push.
+
+```sh
+tranche changes https://github.com/owner/repo/pull/123 2 --note "max_length is skipped" --fix
+```
+
+Using another AI? `tranche fix https://github.com/owner/repo/pull/123` prints a message you can paste into it. [How fixes work](docs/how-it-works.md#sending-a-piece-back)
+
 **Reviewing a local branch?** Use `main..my-branch` in place of the link, from inside the repository:
 
 ```sh

@@ -8,9 +8,10 @@ import { spent } from "./ai.ts";
 import { choose, where, type Choice } from "./choice.ts";
 import { main as actionMain, planComment } from "./action.ts";
 import { git, utf8, withInput } from "./git.ts";
+import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
-import { approve, load, save, snapshot } from "./review.ts";
+import { approve, load, save, snapshot, type Review } from "./review.ts";
 import type { Config } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { hub, look } from "./watch.ts";
@@ -20,6 +21,7 @@ tranche main..my-branch          a local branch, compared with main
 tranche show <github PR link> <piece number>       the code in one piece
 tranche approve <github PR link> <piece numbers>
 tranche changes <github PR link> <piece numbers>   ask for changes, so the next push shows only what's new
+tranche fix <github PR link>     a message for your AI about the pieces you sent back. With --run, Claude makes the fix
 tranche share <github PR link>   comment the split on the PR, so your team can approve it there
 For a local branch, use main..my-branch in place of the link, or --repo <path> --base <ref> --head <branch> from another folder.
 
@@ -28,6 +30,7 @@ tranche watch <owner/repo>       do both by itself for big PRs you open or are a
 tranche where                    which AI your code is sent to, and what was sent
 
   --note "<why>"        for changes: what needs to change
+  --fix                 for changes: have Claude make the fix right away, on a branch of its own
   --min-lines 300       for watch: skip smaller PRs
   --ai copilot          use GitHub Copilot instead of Claude. For an open model on your computer: ollama
   --version
@@ -58,6 +61,27 @@ function share(url: string): string {
   return gh([`repos/${owner}/${name}/issues/${num}/comments`, "--input", "-", "--jq", ".html_url"], JSON.stringify({ body: planComment(saved) }));
 }
 
+/** Has Claude fix what was sent back, then shows only what it changed. */
+async function fix(repo: string, r: Review, link: string | undefined, name: string, title: string, numbers: number[], to: Choice, again: string) {
+  if (to.ai !== "claude") throw new Error(`only Claude can make the fix by itself for now. To get a message you can give any AI, run: tranche fix ${again}`);
+  need(["claude"]);
+  const whole = sentBack(repo, r, numbers), told = whole.sent.map((p) => p.number).join(", ");
+  const who = Object.fromEntries([["name", "NAME"], ["email", "EMAIL"]].flatMap(([k, K]) => { try { const x = utf8(git(repo, ["config", `user.${k}`]).trim()); return x ? [[`GIT_AUTHOR_${K}`, x], [`GIT_COMMITTER_${K}`, x]] : []; } catch { return []; } }));
+  log(`Claude is fixing piece ${told} on a copy of the code. It can't run anything or push`);
+  const { commit, said } = await runFix(repo, r.head, fixMessage(title, whole.sent), `Address review: ${whole.sent[0].said[0].split("\n")[0].slice(0, 60)}\n`, claudeFixer({ ...to, about: name }), who);
+  console.log(`Claude says:\n${said.replace(/^/gm, "  ")}\n`);
+  if (!commit) { process.exitCode = 1; return console.log("It changed nothing, so there is nothing to review."); }
+  const branch = saveFix(repo, name, commit), extra = outside(repo, r.head, commit, whole);
+  console.log(utf8(git(repo, ["diff", "--no-color", "--no-ext-diff", r.head, commit])));
+  console.log(extra.length ? `⚠️ It also changed code you didn't send back:\n${extra.map((x) => `  - ${x}`).join("\n")}` : "✅ It only changed code in the pieces you sent back.");
+  console.log(`⚪ Nothing was run or tested${spent.usd ? `. About $${spent.usd.toFixed(2)} at API prices` : ""}.\n`);
+  if (link) {
+    const [, owner, repoName, num] = parsePr(link), at = JSON.parse(gh([`repos/${owner}/${repoName}/pulls/${num}`, "--jq", "{ref: .head.ref, full: .head.repo.full_name}"]));
+    console.log(`Nothing was pushed. If it looks right, this adds it to the PR:\n  git -C ${quote(repo)} push https://github.com/${at.full} ${quote(`${branch}:refs/heads/${at.ref}`)}`);
+  } else console.log(`It's on the branch ${branch}, and your own branch hasn't changed. If it looks right, switch to your branch and run:\n  git merge --ff-only ${quote(branch)}`);
+  console.log(`Then see what's left to review: tranche ${again}`);
+}
+
 async function watch(repo: string, minLines: number, to: Choice) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !(minLines > 0)) throw new Error("Tell it which repo to watch: tranche watch owner/repo");
   need(["git", "gh", ...(to.ai === "ollama" ? [] : [to.ai])]); needSetup(repo);
@@ -77,9 +101,9 @@ async function watch(repo: string, minLines: number, to: Choice) {
 }
 
 async function main() {
-  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
+  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
   // main..my-branch, in the repository this is run from.
-  const at = ["approve", "changes", "show"].includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
+  const at = ["approve", "changes", "show", "fix"].includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
   if (range && !v.repo) {
     try { v.repo = git(".", ["rev-parse", "--show-toplevel"]).trim(); } catch { throw new Error("run this inside the repository that has the branch."); }
     [, v.base, v.head] = range;
@@ -89,12 +113,23 @@ async function main() {
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
   const to = choose(v.ai);
   if (positionals[0] === "where") return console.log(where(to));
-  if (["approve", "changes", "show"].includes(positionals[0])) {
+  if (["approve", "changes", "show", "fix"].includes(positionals[0])) {
     const doing = positionals[0];
     const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).map(Number);
     if (!link && !(v.repo && v.head)) throw new Error(USAGE);
     const file = reviewFile(link ? prKey(link) : localKey(v.repo!, v.head!)), saved = load(file);
     if (!saved) throw new Error("Make a report for this PR first, so there is something to approve.");
+    const where = link ? repoFor(link) : v.repo!, again = link ?? (range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --base <branch> --head ${quote(v.head!)}`);
+    const name = (link ? parsePr(link).slice(2).join("-") : v.head!).replace(/[^\w-]+/g, "-");
+    if (doing === "fix" || (doing === "changes" && v.fix)) {
+      if (!link && git(where, ["rev-parse", `${v.head}^{commit}`]).trim() !== saved.head) throw new Error(`${v.head} has changed since the last report. Look at it again first: tranche ${again}`);
+    }
+    const title = saved.title ?? link ?? v.head!;
+    if (doing === "fix") {
+      if (v.run) return fix(where, saved, link, name, title, numbers, to, again);
+      console.log(fixMessage(title, sentBack(where, saved, numbers).sent));
+      return log(`give that to the AI that wrote the code. Or have Claude make the fix: tranche fix ${again} --run`);
+    }
     if (doing === "show") {
       const n = numbers[0], commit = saved.commits?.[n - 1];
       if (numbers.length !== 1 || !commit) throw new Error(saved.commits ? `Choose one piece from 1 to ${saved.commits.length}.` : "Make the report again first, then try this.");
@@ -102,8 +137,11 @@ async function main() {
       return;
     }
     let by = "you"; try { by = execFileSync("git", ["config", "user.name"]).toString().trim() || by; } catch { /* no name set */ }
-    save(file, approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined));
-    return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
+    if (v.fix && doing === "changes" && !v.note?.trim()) throw new Error("say what's wrong, using --note.");
+    const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined);
+    save(file, marked);
+    if (doing === "changes" && v.fix) return fix(where, marked, link, name, title, numbers, to, again);
+    console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
   if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to);
@@ -129,10 +167,10 @@ async function main() {
   writeFileSync(file + ".json", JSON.stringify({ source: src, attempts: plan.attempts, merged: plan.merged, seconds: (Date.now() - t0) / 1000, pieces: rows }, null, 2));
   // Keep this version so a later push can be compared with it, even after a force-push.
   git(c.repo, ["update-ref", `refs/tranche/seen/${c.head}`, c.head]);
-  save(saved, { ...snapshot(c, plan.pieces, approvals), commits: rows.map((r) => r.commit) });
+  save(saved, { ...snapshot(c, plan.pieces, approvals), title: src.title, commits: rows.map((r) => r.commit) });
   console.log(md);
   const what = positionals[0] ?? src.from, open = rows.flatMap((r, i) => (["approved", "waiting"].includes(r.review?.state ?? "") ? [] : [i + 1]));
-  if (open.length) log(`once you've read a piece: tranche approve ${what} ${open[0]}\n  if it isn't right:         tranche changes ${what} ${open[0]} --note "what to fix"`);
+  if (open.length) log(`once you've read a piece: tranche approve ${what} ${open[0]}\n  if it isn't right:         tranche changes ${what} ${open[0]} --note "what to fix"\n  (add --fix to have Claude fix it right away)`);
   log(`${plan.attempts} planning attempt(s), ${Math.round((Date.now() - t0) / 1000)}s${spent.usd ? `, about $${spent.usd.toFixed(2)} at API prices` : ""}. Saved ${file}.md; each piece is also a branch, ${rows[0].branch.replace(/\d+$/, "")}1${rows.length > 1 ? ` to ${rows.length}` : ""}, in ${resolve(c.repo)}`);
 }
 main().catch((e) => { console.error("tranche: " + (e as Error).message); process.exitCode = 1; });

@@ -7,7 +7,7 @@ import { basicCheckLines } from "./check.ts";
 import { git, latin1, utf8 } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
-import { advicePrompt, askFor, makePlan, settle, type Advise, type Ask } from "./plan.ts";
+import { ADDED, advicePrompt, askFor, makePlan, settle, type Advise, type Ask } from "./plan.ts";
 import { advised, describe, edits, outdated, regroup, statuses, unadvised, unread, UNRATED, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
@@ -74,6 +74,13 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
 
   const review = approvals.length ? statuses(c, plan.pieces, plan.steps.at(-1)!.contents, approvals) : undefined;
 
+  // A fix for one piece can quietly change others, so say so.
+  const backs = review?.pieces.flatMap((p, i) => (p.state === "changed" && p.asked && p.from ? [i] : [])) ?? [], also = new Set<number>();
+  for (const i of backs) {
+    let moved: Set<string>; try { moved = new Set(git(c.repo, ["diff", "--name-only", "--no-renames", "-z", review!.pieces[i].from!, c.head]).split("\0")); } catch { continue; }
+    review!.pieces.forEach((p, j) => { if (!p.asked && (p.state === "changed" ? p.fresh.some((f) => moved.has(f.unit.path)) : p.state === "unreviewed" && plan.pieces[j].title === ADDED)) also.add(j + 1); });
+  }
+
   const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
   if (advise && stale.length) {
     log(`asking ${LABEL[to.ai]} what to check in ${stale.length} changed piece${stale.length === 1 ? "" : "s"}`);
@@ -121,6 +128,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   const md = [
     `# ${src.title}`, "", `${url ?? src.from ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...(review ? reviewSummary(review) : []),
+    ...(also.size ? [`⚠️ You sent back piece${backs.length > 1 ? "s" : ""} ${backs.map((i) => i + 1).join(", ")}, but piece${also.size > 1 ? "s" : ""} ${[...also].sort((a, b) => a - b).join(", ")} changed since then too.`, ""] : []),
     "What to check in each piece was written by AI. It can be wrong or miss problems, so read the code too.", "",
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",

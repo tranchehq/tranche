@@ -28,9 +28,25 @@ Reports on your computer show every new line. GitHub limits how long a comment c
 
 A decision covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split with fresh advice, and keeps your decisions. To undo an approval, run `tranche changes` on that piece.
 
+## Sending a piece back
+
+`tranche changes <link or branch> 2 --note "what's wrong"` marks a piece as needing changes. There are two ways to get it fixed:
+
+- **Paste it:** `tranche fix <link or branch>` prints a message with your notes and where the code is. Give it to whichever AI wrote the code. It costs nothing to make.
+- **Automatic:** `tranche fix <link or branch> --run`, or `--fix` on the `changes` command, has Claude make the fix. It uses your Claude Code login. Copilot and open models can't do this part yet.
+
+In automatic mode:
+
+- Claude works on a copy of the repository. It can read and edit files there, but it can't run commands, use the internet or open files anywhere else. That means it can read all the code in that version, not just the PR's changes.
+- The fix goes on a branch named `tranche-fix/...`. Your branch doesn't change and nothing is pushed. Tranche prints the command that adds the fix once you've read it.
+- Tranche compares the versions and lists anything that changed outside the pieces you sent back. This doesn't rely on what the AI says.
+- Nothing is run or tested, so run your tests before you merge.
+
+After the fix is on your branch, the next report shows only what's new. If other pieces changed too, it says which.
+
 ## Choosing the AI
 
-Use `--ai claude`, `--ai copilot` or `--ai ollama`, or set `TRANCHE_AI` to use the same one every time. `TRANCHE_MODEL` picks the model. Each one gets the PR's changes and no tools.
+Use `--ai claude`, `--ai copilot` or `--ai ollama`, or set `TRANCHE_AI` to use the same one every time. `TRANCHE_MODEL` picks the model. Each one gets the PR's changes and no tools. [Automatic fixes](#sending-a-piece-back) are the exception.
 
 - **Claude Code** uses the `sonnet` model unless you choose another.
 - **GitHub Copilot** chooses a model itself unless you name one that your plan includes. Copilot CLI may keep its own history of the prompts, in `~/.copilot`.
@@ -69,6 +85,8 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 | `--repo ../my-repo --base main --head my-branch` | The same, from another folder |
 | `--check "npm test"` | Runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust. |
 | `--note "why"` | With `tranche changes`: what needs to change |
+| `--fix` | With `tranche changes`: have Claude make the fix right away |
+| `--run` | With `tranche fix`: have Claude make the fix, instead of printing a message |
 | `--ai copilot` | Uses [another AI](#choosing-the-ai) |
 | `--replan` | Asks for a new split and keeps your approvals |
 
