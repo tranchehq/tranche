@@ -2,8 +2,8 @@
 import ast, builtins, hashlib, json, sys
 
 def facts(src):
-    try: tree = ast.parse(src)
-    except (SyntaxError, ValueError) as e: return {"error": str(e)}
+    try: tree = ast.parse(src.removeprefix("\ufeff"))
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as e: return {"error": str(e) or "too complex"}
     bound, loads, imports, star = set(dir(builtins)) | {"__file__", "__name__", "__path__", "__class__"}, set(), [], False
     for n in ast.walk(tree):
         if isinstance(n, ast.Name): (loads if isinstance(n.ctx, ast.Load) else bound).add(n.id)
@@ -21,7 +21,9 @@ def facts(src):
                 if a.name == "*": star = True
                 else: bound.add(a.asname or a.name)
                 imports.append([n.level, n.module or "", None if a.name == "*" else a.name])
+    try: same = hashlib.sha256(ast.dump(tree).encode()).hexdigest()
+    except (RecursionError, MemoryError): same = None  # nested too deeply to compare
     return {"names": None if star else sorted(bound), "imports": imports,
-            "undefined": [] if star else sorted(loads - bound), "ast": hashlib.sha256(ast.dump(tree).encode()).hexdigest()}
+            "undefined": [] if star else sorted(loads - bound), "ast": same}
 
 json.dump({p: facts(s) for p, s in json.load(sys.stdin).items()}, sys.stdout)

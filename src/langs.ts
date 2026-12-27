@@ -197,6 +197,10 @@ function read(lang: string, src: string): Names {
   return out;
 }
 
+/** Code nested too deeply to walk counts as unreadable, so it can't stop a whole review. */
+function readSafely(lang: string, src: string): Names {
+  try { return read(lang, src); } catch (e) { if (!(e instanceof RangeError)) throw e; return { error: true, pkg: "", defs: [], uses: [], locals: new Set(), imports: [], files: [] }; }
+}
 const cache = new Map<string, Names>();
 export function namesFor(contents: Map<string, string | null>): Map<string, Names> {
   const out = new Map<string, Names>();
@@ -204,7 +208,7 @@ export function namesFor(contents: Map<string, string | null>): Map<string, Name
     const lang = langOf(p);
     if (!lang || s === null) continue;
     const key = lang + "\0" + createHash("sha256").update(s).digest("hex");
-    if (!cache.has(key)) cache.set(key, read(lang, utf8(s)));
+    if (!cache.has(key)) cache.set(key, readSafely(lang, utf8(s)));
     out.set(p, cache.get(key)!);
   }
   return out;

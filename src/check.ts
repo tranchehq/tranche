@@ -41,10 +41,11 @@ function jsFacts(path: string, src: string): Facts {
       else if ("name" in s && s.name) names.add((s.name as ts.Identifier).text);
     }
   }
-  // Token stream without comments or whitespace. JSX text is a token, so visible copy still counts.
+  // The syntax tree without comments or whitespace. Its shape counts, because a line break can end a statement: `return` and `x` on two
+  // lines are the same words as `return x`, but not the same program. JSX text is included, so visible copy still counts.
   const toks: string[] = [];
-  const walk = (n: ts.Node): void => { const k = n.getChildren(sf); if (k.length) k.forEach(walk); else toks.push(`${n.kind}:${n.getText(sf)}`); };
-  walk(sf);
+  const walk = (n: ts.Node): void => { const k = n.getChildren(sf); if (k.length) { toks.push(`${n.kind}(`); k.forEach((x) => ts.isJSDoc(x) || walk(x)); toks.push(")"); } else toks.push(`${n.kind}:${n.getText(sf)}`); };
+  try { walk(sf); } catch { return { names: open ? null : [...names], imports, undefined: undef }; /* nested too deeply to compare */ }
   return { names: open ? null : [...names], imports, undefined: undef, ast: createHash("sha256").update(toks.join("\0")).digest("hex") };
 }
 
@@ -59,7 +60,7 @@ export function factsFor(contents: Map<string, string | null>): Map<string, Fact
     else { const f = jsFacts(p, utf8(s)); cache.set(key(p, s), f); out.set(p, f); }
   }
   if (Object.keys(py).length) {
-    const r: Record<string, Facts> = JSON.parse(withInput(JSON.stringify(py), (stdin) => execFileSync(python()[0], [...python()[1], "-I", join(import.meta.dirname, "pyfacts.py")], { stdio: [stdin, "pipe", "inherit"], maxBuffer: 1 << 28 })).toString());
+    const r: Record<string, Facts> = JSON.parse(withInput(JSON.stringify(py), (stdin) => execFileSync(python()[0], [...python()[1], "-I", "-W", "ignore", join(import.meta.dirname, "pyfacts.py")], { stdio: [stdin, "pipe", "inherit"], maxBuffer: 1 << 28 })).toString());
     for (const [p, f] of Object.entries(r)) { cache.set(key(p, contents.get(p)!), f); out.set(p, f); }
   }
   return out;
@@ -97,10 +98,21 @@ export function problems(contents: Map<string, string | null>): Set<string> {
   return out;
 }
 
+// Comments that tools obey: how to run or build the file, or which checks to skip. Changing one is more than changing a comment.
+const OBEYED = /@jsx|webpack[A-Z]\w*\s*:|@vite-ignore|[@#]__\w+__|sourceMappingURL|<reference|@ts-|@flow|eslint|biome-ignore|(istanbul|c8|v8) ignore|nolint|noqa|nosec|nosonar|semgrep|codeql|type:\s*ignore|(pylint|mypy|pyright|ruff|flake8|bandit|coverage):|pragma:|safety:/i;
+/** Those comments, with the first line if it picks a program to run. Null if Python would read the file in an unusual encoding, which can hide code in a comment. */
+function obeyed(path: string, src: string): string | null {
+  const ls = src.split(/\r\n|[\r\n]/), coding = path.endsWith(".py") ? ls.slice(0, 2).map((l) => l.match(/^\s*#.*?coding[:=][ \t]*([-\w.]+)/)?.[1]).find(Boolean) : undefined;
+  if (coding && !/^(utf[-_]?8|ascii|us-ascii|latin[-_]?1|iso-8859-1)$/i.test(coding)) return null;
+  return [coding ?? "", ls[0].startsWith("#!") ? ls[0] : "", ...ls.map((l) => l.trim()).filter((l) => OBEYED.test(l))].join("\n");
+}
+
 /** True only when both versions parse to the same program (comments and formatting aside). */
 export function sameProgram(path: string, a: string | null, b: string | null): boolean {
   if (a === null || b === null) return false;
   if (a === b) return true;
+  const told = obeyed(path, a);
+  if (told === null || told !== obeyed(path, b)) return false;
   const plain = codeOnly(path, a);
   if (plain !== null) return plain === codeOnly(path, b);
   const x = factsFor(new Map([[path, a]])).get(path)?.ast, y = factsFor(new Map([[path, b]])).get(path)?.ast;
@@ -135,6 +147,7 @@ function splitDocs(path: string, src: string): { plain: string | null; tests: st
 export function sameButDocs(path: string, a: string | null, b: string | null): boolean {
   if (sameProgram(path, a, b)) return true;
   if (a === null || b === null) return false;
+  if (obeyed(path, a) !== obeyed(path, b)) return false;
   const x = splitDocs(path, a), y = splitDocs(path, b);
   return x.plain !== null && x.plain === y.plain && x.tests === y.tests;
 }

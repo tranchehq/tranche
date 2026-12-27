@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { spent } from "./ai.ts";
 import { choose, where, type Choice } from "./choice.ts";
 import { main as actionMain, planComment } from "./action.ts";
-import { git, utf8, withInput } from "./git.ts";
+import { git, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
@@ -72,11 +72,12 @@ async function fix(repo: string, r: Review, link: string | undefined, name: stri
   console.log(`Claude says:\n${said.replace(/^/gm, "  ")}\n`);
   if (!commit) { process.exitCode = 1; return console.log("It changed nothing, so there is nothing to review."); }
   const branch = saveFix(repo, name, commit), extra = outside(repo, r.head, commit, whole);
-  console.log(utf8(git(repo, ["diff", "--no-color", "--no-ext-diff", r.head, commit])));
+  console.log(visible(utf8(git(repo, ["diff", "--no-color", "--no-ext-diff", r.head, commit]))));
   console.log(extra.length ? `⚠️ It also changed code you didn't send back:\n${extra.map((x) => `  - ${x}`).join("\n")}` : "✅ It only changed code in the pieces you sent back.");
   console.log(`⚪ Nothing was run or tested${spent.usd ? `. About $${spent.usd.toFixed(2)} at API prices` : ""}.\n`);
   if (link) {
     const [, owner, repoName, num] = parsePr(link), at = JSON.parse(gh([`repos/${owner}/${repoName}/pulls/${num}`, "--jq", "{ref: .head.ref, full: .head.repo.full_name}"]));
+    if (!at.full) return console.log(`It's on the branch ${branch} in ${repo}. The PR's own repository is gone, so it can't be added there.`);
     console.log(`Nothing was pushed. If it looks right, this adds it to the PR:\n  git -C ${quote(repo)} push https://github.com/${at.full} ${quote(`${branch}:refs/heads/${at.ref}`)}`);
   } else console.log(`It's on the branch ${branch}, and your own branch hasn't changed. If it looks right, switch to your branch and run:\n  git merge --ff-only ${quote(branch)}`);
   console.log(`Then see what's left to review: tranche ${again}`);
@@ -115,7 +116,7 @@ async function main() {
   if (positionals[0] === "where") return console.log(where(to));
   if (["approve", "changes", "show", "fix"].includes(positionals[0])) {
     const doing = positionals[0];
-    const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).map(Number);
+    const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).flatMap((n) => n.split(",").filter(Boolean)).map(Number);
     if (!link && !(v.repo && v.head)) throw new Error(USAGE);
     const file = reviewFile(link ? prKey(link) : localKey(v.repo!, v.head!)), saved = load(file);
     if (!saved) throw new Error("Make a report for this PR first, so there is something to approve.");

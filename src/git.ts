@@ -28,5 +28,10 @@ export function git(repo: string, args: string[], input?: string, env: Record<st
   const run = (stdin: number | "ignore") => execFileSync(tool("git")[0], ["-C", repo, ...args], { env: { ...ENV, ...env }, maxBuffer: 1 << 29, stdio: [stdin, "pipe", "pipe"] }).toString("latin1");
   return input === undefined ? run("ignore") : withInput(Buffer.from(input, "latin1"), run);
 }
+/**
+ * Text from a PR that's safe to print. Escape codes can repaint a terminal, a lone carriage return can hide what's before it, and
+ * direction marks can make code read differently from how it runs. They're shown as symbols instead.
+ */
+export const visible = (s: string) => s.replace(/\r+(?=\n|$)/g, "").replace(/[\0-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => { const n = c.charCodeAt(0); return n < 32 ? String.fromCharCode(0x2400 + n) : `<U+${n.toString(16).toUpperCase().padStart(4, "0")}>`; });
 export const utf8 = (s: string) => Buffer.from(s, "latin1").toString("utf8");
 export const latin1 = (s: string) => Buffer.from(s, "utf8").toString("latin1");

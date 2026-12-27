@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { noMentions, spent } from "./ai.ts";
 import { record, type Choice } from "./choice.ts";
-import { git, latin1, utf8, withInput } from "./git.ts";
+import { git, latin1, utf8, visible, withInput } from "./git.ts";
 import { edits, type Review } from "./review.ts";
 import { readChange, type Unit } from "./units.ts";
 import { tool } from "./tools.ts";
@@ -74,7 +74,8 @@ export const claudeFixer = (to: Choice): Fixer => (prompt, dir) => new Promise((
   const p = withInput(noMentions(text), (stdin) => spawn(bin, [...before, ...args], { cwd: dir, timeout: 900_000, stdio: [stdin, "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } }));
   let out = "", err = "";
   p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d)); p.on("error", fail);
-  p.on("close", () => {
+  p.on("close", (_, killed) => {
+    if (killed) return fail(new Error("Claude was stopped because it took more than 15 minutes. Nothing was changed."));
     if (/unknown option/.test(err)) return fail(new Error("your Claude Code is too old to do this safely. Run: claude update"));
     try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (r.is_error || typeof r.result !== "string") throw new Error(r.result ?? r.subtype); ok(r.result); }
     catch (e) { fail(new Error(`Claude couldn't make the fix: ${(e as Error).message} ${err.slice(0, 300)}`)); }
@@ -89,7 +90,7 @@ export async function runFix(repo: string, head: string, prompt: string, message
   const env = { GIT_INDEX_FILE: join(top, "index"), GIT_DIR: at, GIT_WORK_TREE: dir }, inside = (...args: string[]) => git(dir, ["-c", "core.symlinks=false", "-c", "core.bare=false", "-c", `core.hooksPath=${join(top, "none")}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", ...args], undefined, env);
   try {
     inside("read-tree", "-m", "-u", head);
-    const said = (await fixer(prompt, dir)).replace(/[^\P{Cc}\n]/gu, "").trim();
+    const said = visible(await fixer(prompt, dir)).trim();
     inside("add", "-A");
     const tree = inside("write-tree").trim();
     if (tree === git(repo, ["rev-parse", `${head}^{tree}`]).trim()) return { said };
