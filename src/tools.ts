@@ -17,7 +17,7 @@ export function onWindows(name: string, path = process.env.PATH ?? "", node = pr
     if (existsSync(join(dir, `${name}.exe`))) return [join(dir, `${name}.exe`), []];
     const shim = join(dir, `${name}.cmd`);
     if (!existsSync(shim)) continue;
-    const to = [...readFileSync(shim, "utf8").matchAll(/"%(?:~dp0|dp0%)[\\/]?([^"%]+)"[^\r\n]*%\*/g)].at(-1)?.[1];
+    const to = [...readFileSync(shim, "utf8").matchAll(/"%(?:~dp0|dp0%)[\\/]?([^"%]+)"[ \t]+%\*/g)].at(-1)?.[1];
     if (!to) continue;
     const file = resolve(dirname(shim), to.replaceAll("\\", "/"));
     if (existsSync(file)) return /\.exe$/i.test(file) ? [file, []] : [node, [file]];
