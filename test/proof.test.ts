@@ -6,7 +6,7 @@ import { git, visible } from "../src/git.ts";
 import { generatedFiles } from "../src/kinds.ts";
 import { analyze } from "../src/report.ts";
 import { approve, snapshot, unread } from "../src/review.ts";
-import { judge } from "../src/risk.ts";
+import { isTest, judge } from "../src/risk.ts";
 import { buildStep, readChange, type Change } from "../src/units.ts";
 import { change, verdict } from "./helper.ts";
 
@@ -68,4 +68,9 @@ test("after a push, files from Windows show just their new lines", async () => {
   writeFileSync(join(c.repo, "a.cs"), file("one", "TWO", "three")); git(c.repo, ["commit", "-qam", "x"]);
   const r = await analyze({ repo: c.repo, base: c.base, head: git(c.repo, ["rev-parse", "HEAD"]).trim(), title: "T", label: "x" }, { before: approve(first, [1], "me", "2026-01-01T00:00:00Z"), reuse: true });
   assert.equal(unread(r.review!.pieces[0]), 2); assert.match(r.md, /\n one\n-two\n\+TWO\n three\n/);
+});
+
+test("test files are known by their name in every common language", () => {
+  for (const p of ["a_test.go", "a_test.py", "src/a_test.odin", "a_spec.rb", "src/CartTest.java", "CartTests.cs", "a.test.ts", "test_a.py"]) assert.ok(isTest(p), p);
+  for (const p of ["src/Latest.java", "contest.py", "src/attestation.ts", "Test.java", "a_tester.go", "latest.cs"]) assert.ok(!isTest(p), p);
 });

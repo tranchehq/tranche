@@ -19,8 +19,19 @@ test("a fix is made on a copy, and anything outside the piece is named", async (
   const good = await go((d) => writeFileSync(join(d, "a.txt"), put("a", 5, "fixed a\n"))); assert.equal(good.said, "done\u241b[2J", "no control codes reach the terminal");
   assert.deepEqual(outside(c.repo, c.head, good.commit!, w), []); assert.equal(git(c.repo, ["rev-parse", `${good.commit}^`]).trim(), c.head); assert.match(readFileSync(join(c.repo, "a.txt"), "utf8"), /new a/, "the real files haven't changed"); assert.equal(git(c.repo, ["status", "--porcelain"]), "");
   const wide = await go((d) => { writeFileSync(join(d, "a.txt"), put("a", 5, "fixed a\n").replace("a30\n", "sneaky\n")); writeFileSync(join(d, "b.txt"), put("b", 5, "other b\n")); writeFileSync(join(d, "c.txt"), "c\n"); });
-  assert.deepEqual(outside(c.repo, c.head, wide.commit!, w).sort(), ["`a.txt`: line 31", "`b.txt`: line 6, in piece 2, which you approved", "`c.txt`: a new file"]);
+  assert.deepEqual(outside(c.repo, c.head, wide.commit!, w).filter((x) => !x.small).map((x) => x.text).sort(), ["`a.txt`: line 31", "`b.txt`: line 6, in piece 2, which you approved", "`c.txt`: a new file"]);
   assert.equal((await go(() => {})).commit, undefined); assert.equal(saveFix(c.repo, "x", good.commit!), "tranche-fix/x"); assert.equal(saveFix(c.repo, "x", wide.commit!), "tranche-fix/x-2", "an earlier fix is kept");
+});
+
+test("only added tests and small additions nearby are listed quietly", async () => {
+  const t = "test/a.test.ts", c = change({ "a.txt": body("a").join(""), "b.txt": body("b").join(""), [t]: body("t").join(""), "ok.test.ts": body("k").join("") }, { "a.txt": put("a", 5, "new a\n"), "ok.test.ts": put("k", 5, "new k\n") }), w = whole(c, "a.txt");
+  const see = async (files: Record<string, string>) => { const r = await runFix(c.repo, c.head, "p", "m\n", async (_, d) => { for (const [p, s] of Object.entries(files)) writeFileSync(join(d, p), s); return ""; }); return outside(c.repo, c.head, r.commit!, w).map((x) => `${x.small ? "small" : "WARN"} ${x.text}`); };
+  const a = (at: number, s: string) => put("a", 5, "new a\n").replace(`a${at}\n`, s);
+  assert.deepEqual(await see({ "a.txt": a(20, "a20\nconst\n"), [t]: put("t", 9, "t9\ncheck\n"), "new.test.ts": "x\n" }), ["small `a.txt`: line 22", "small `new.test.ts`: a new file", "small `test/a.test.ts`: line 11"]);
+  assert.deepEqual(await see({ "a.txt": a(20, "a20\n" + "x\n".repeat(11)) }), ["WARN `a.txt`: line 22"], "a big addition");
+  assert.deepEqual(await see({ "b.txt": put("b", 9, "b9\nx\n") }), ["WARN `b.txt`: line 11"], "another file");
+  assert.deepEqual(await see({ [t]: put("t", 9, "") }), ["WARN `test/a.test.ts`: line 9"], "a check taken out of a test");
+  assert.deepEqual(await see({ "ok.test.ts": put("k", 5, "new k\nskip\n") }), ["WARN `ok.test.ts`: line 7, in piece 2, which you approved"], "approved tests");
 });
 
 test("the copy has no Git folder and no working links, and links survive the fix", async () => {

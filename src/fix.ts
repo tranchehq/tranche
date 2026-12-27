@@ -6,6 +6,7 @@ import { noMentions, spent } from "./ai.ts";
 import { record, type Choice } from "./choice.ts";
 import { git, latin1, utf8, visible, withInput } from "./git.ts";
 import { edits, type Review } from "./review.ts";
+import { isTest } from "./risk.ts";
 import { readChange, type Unit } from "./units.ts";
 import { tool } from "./tools.ts";
 
@@ -47,17 +48,22 @@ export function fixMessage(title: string, sent: Sent[]): string {
   ].join("\n");
 }
 
-/** Changes a fix made outside the edits that were sent back. Worked out by comparing versions, not by asking the AI. */
-export function outside(repo: string, head: string, fixed: string, { sent, all }: Whole): string[] {
+/**
+ * Changes a fix made outside the edits that were sent back. Worked out by comparing versions, not by asking the AI.
+ * `small` ones are what a fix often needs: tests, or a few lines in the same file. They only add, and stay out of anything approved.
+ */
+export function outside(repo: string, head: string, fixed: string, { sent, all }: Whole): { text: string; small: boolean }[] {
   const near = (u: Unit, f: Unit, by: number) => u.path === (f.oldPath ?? f.path) && (u.kind !== "edit" || f.kind !== "edit" || (f.oldStart <= u.newStart + u.newCount + by && u.newStart <= f.oldStart + f.oldCount + by));
-  const mine = sent.flatMap((p) => p.units), numbers = new Set(sent.map((p) => p.number)), out = new Set<string>();
+  const mine = sent.flatMap((p) => p.units), numbers = new Set(sent.map((p) => p.number)), out = new Map<string, boolean>();
   for (const f of readChange(repo, head, fixed).units) {
     if (mine.some((u) => near(u, f, 3))) continue;
-    const owner = all.find((p) => !numbers.has(p.number) && p.units.some((u) => near(u, f, 0)));
+    const owners = all.filter((p) => !numbers.has(p.number) && p.units.some((u) => near(u, f, 0))), owner = owners.find((p) => p.approved) ?? owners[0];
+    const small = !f.special && !f.removed && !owner?.approved && ((isTest(f.path) && (f.kind === "edit" || f.kind === "new")) || (f.kind === "edit" && f.added <= 10 && mine.some((u) => u.path === f.path)));
     const what = f.kind === "edit" ? `line ${Math.max(1, f.newStart)}` : f.kind === "new" ? "a new file" : f.kind === "deleted" ? "deleted" : f.kind === "renamed" ? `renamed from ${name(f.oldPath!)}` : "changed";
-    out.add(`${name(f.path)}: ${what}${owner ? `, in piece ${owner.number}${owner.approved ? ", which you approved" : ""}` : ""}`);
+    const text = `${name(f.path)}: ${what}${owner ? `, in piece ${owner.number}${owner.approved ? ", which you approved" : ""}` : ""}`;
+    out.set(text, small && (out.get(text) ?? true));
   }
-  return [...out];
+  return [...out].map(([text, small]) => ({ text, small }));
 }
 
 /** Changes the files in a folder. Gives back what it says it did. */

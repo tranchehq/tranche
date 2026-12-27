@@ -68,7 +68,7 @@ tranche approve https://github.com/owner/repo/pull/123 1 3
 tranche changes https://github.com/owner/repo/pull/123 2 --note "max_length is skipped"
 ```
 
-**Send it back to the AI.** Add `--fix`, and Claude fixes the piece on a branch of its own. You see only what it changed, and a warning if it touched anything you didn't send back. It can't run commands or push.
+**Send it back to the AI.** Add `--fix`, and Claude fixes the piece on a branch of its own. You see only what it changed, and a warning if it touched code you didn't send back. Tests and a few added lines nearby are listed more quietly. It can't run commands or push.
 
 ```sh
 tranche changes https://github.com/owner/repo/pull/123 2 --note "max_length is skipped" --fix

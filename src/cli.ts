@@ -73,7 +73,10 @@ async function fix(repo: string, r: Review, link: string | undefined, name: stri
   if (!commit) { process.exitCode = 1; return console.log("It changed nothing, so there is nothing to review."); }
   const branch = saveFix(repo, name, commit), extra = outside(repo, r.head, commit, whole);
   console.log(visible(utf8(git(repo, ["diff", "--no-color", "--no-ext-diff", r.head, commit]))));
-  console.log(extra.length ? `⚠️ It also changed code you didn't send back:\n${extra.map((x) => `  - ${x}`).join("\n")}` : "✅ It only changed code in the pieces you sent back.");
+  const list = (small: boolean) => extra.filter((x) => x.small === small).map((x) => `\n  - ${x.text}`).join("");
+  if (list(false)) console.log(`⚠️ It also changed code you didn't send back:${list(false)}`);
+  if (list(true)) console.log(`ℹ️ It also added tests or a few lines nearby, without removing anything:${list(true)}`);
+  if (!extra.length) console.log("✅ It only changed code in the pieces you sent back.");
   console.log(`⚪ Nothing was run or tested${spent.usd ? `. About $${spent.usd.toFixed(2)} at API prices` : ""}.\n`);
   if (link) {
     const [, owner, repoName, num] = parsePr(link), at = JSON.parse(gh([`repos/${owner}/${repoName}/pulls/${num}`, "--jq", "{ref: .head.ref, full: .head.repo.full_name}"]));
