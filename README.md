@@ -51,7 +51,7 @@ You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.gi
 It runs on macOS, Linux and Windows. Windows support is new, so please [report anything odd](https://github.com/tranchehq/tranche/issues).
 
 ```sh
-npm install -g github:tranchehq/tranche
+npm install -g tranche-cli
 ```
 
 **1. Split a PR**
