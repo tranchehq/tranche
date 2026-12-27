@@ -141,7 +141,7 @@ async function main() {
     const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined);
     save(file, marked);
     if (doing === "changes" && v.fix) return fix(where, marked, link, name, title, numbers, to, again);
-    console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
+    return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
   if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to);
