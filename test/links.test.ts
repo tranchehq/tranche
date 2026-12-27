@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { linker } from "../src/links.ts";
+import { change, type Files } from "./helper.ts";
+
+const SELECT = "export const pick = 1;\nexport default 2;\n";
+/** What the first file relies on when `changed` files change. */
+const follow = (files: Files, changed: string[], from = Object.keys(files)[0]) => { const c = change({}, files); return linker(c.repo, c.head)([from], changed); };
+const hits = (name: string, files: Files, changed = "ui/select.ts") => assert.deepEqual([...follow(files, [changed]).used.keys()], [changed], name);
+const misses = (name: string, files: Files, changed = "ui/select.ts") => assert.deepEqual(follow(files, [changed]), { used: new Map(), unsure: [] }, name);
+const alias = `{ // comments are allowed\n "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["./*"], "ui-kit": ["ui/index.ts"] } } }`;
+
+test("a change behind an index file is seen, however it's passed along", () => {
+  const via = (index: string, use = `import { pick } from "./ui";`, more: Files = {}) => ({ "a.ts": use, "ui/index.ts": index, "ui/select.ts": SELECT, "ui/other.ts": "export const other = 1;\n", ...more });
+  hits("named", via(`export { pick } from "./select";`));
+  hits("star", via(`export * from "./select";`));
+  hits("renamed", via(`export { default as pick } from "./select.js";`));
+  hits("import, then export", via(`import { pick as p } from "./select";\nexport { p as pick };`));
+  hits("default", via(`import S from "./select";\nexport default S;`, `import UI from "./ui";`));
+  hits("namespace", via(`export * as pick from "./select";`));
+  hits("lazy", via(`export const pick = lazy(() => import("./select"));`));
+  hits("two index files", via(`export * from "./more";`, undefined, { "ui/more/index.ts": `export * from "../select";` }));
+  hits("a loop", via(`export * from "./more";`, undefined, { "ui/more.ts": `export * from "./index";\nexport * from "./select";` }));
+  hits("everything", via(`export { pick } from "./select";`, `import * as ui from "./ui";`));
+  hits("CommonJS", via("", `const { pick } = require("./lib");`, { "lib.js": `const { pick } = require("./ui/select");\nmodule.exports = { pick };` }));
+  assert.equal(follow(via(`export * from "./select";`), ["ui/select.ts"]).used.get("ui/select.ts"), "ui/index.ts");
+  misses("another name", via(`export { pick } from "./select";\nexport { other } from "./other";`, `import { other } from "./ui";`));
+  misses("used inside, not passed along", via(`import p from "./select";\nexport const pick = p + 1;`));
+});
+
+test("other ways to load a file count too", () => {
+  for (const use of [`await import("./ui/select")`, `require("./ui/select")`, `import "./ui/select"`, `import s = require("./ui/select");`, `type T = typeof import("./ui/select")`, `vi.mock("./ui/select")`, `new Worker(new URL("./ui/select.ts", import.meta.url))`, `import(built ? "./dist/x" : "./ui/select")`, "import(`./ui/${name}`)", `import("./ui/" + name)`, `import.meta.glob("./ui/*.ts")`]) hits(use, { "a.ts": use, "ui/select.ts": SELECT });
+  hits("a Vue page", { "a.vue": `<template><p/></template>\n<script setup lang="ts">\nimport { pick } from "./ui/select";\n</script>`, "ui/select.ts": SELECT });
+  hits("a stylesheet", { "a.ts": `import "./a.css";`, "a.css": "p {}" }, "a.css");
+  misses("text that isn't a path", { "a.ts": `const x = "ui/select", y = "#fff", z = "@/nothing";`, "ui/select.ts": SELECT });
+});
+
+test("shortcut paths and workspace packages are followed", () => {
+  const files = (use: string, more: Files = {}) => ({ "app/a.ts": use, "ui/select.ts": SELECT, "ui/index.ts": `export * from "./select";`, ...more });
+  hits("@/", files(`import { pick } from "@/ui/select";`, { "tsconfig.json": alias }));
+  hits("@/ and an index file", files(`import { pick } from "@/ui";`, { "tsconfig.json": alias }));
+  hits("a whole name", files(`import { pick } from "ui-kit";`, { "tsconfig.json": alias }));
+  hits("baseUrl", files(`import { pick } from "ui/select";`, { "tsconfig.json": alias }));
+  hits("no config", files(`import { pick } from "@/ui/select";`));
+  const pkg = (json: string) => ({ "app/a.ts": `import { pick } from "@acme/ui";`, "app/package.json": `{"dependencies":{"@acme/ui":"workspace:*"}}`, "packages/ui/package.json": json, "packages/ui/src/index.ts": `export * from "./select";`, "packages/ui/src/select.ts": SELECT });
+  hits("built package", pkg(`{"name":"@acme/ui","main":"dist/index.js"}`), "packages/ui/src/select.ts");
+  hits("exports", pkg(`{"name":"@acme/ui","exports":{".":{"import":"./src/index.ts"}}}`), "packages/ui/src/select.ts");
+  misses("an outside package with a similar path", { "a.ts": `import x from "next/router";`, "package.json": `{"dependencies":{"next":"1"}}`, "src/router.ts": SELECT }, "src/router.ts");
+});
+
+test("a link that can't be followed is said, not hidden", () => {
+  const unsure = (files: Files, changed = "b.ts") => follow({ ...files, "b.ts": "1", "notes.md": "x" }, [changed]).unsure;
+  assert.match(unsure({ "a.ts": "import(name)" })[0], /`a\.ts` loads code by a name that's only known when it runs/);
+  assert.match(unsure({ "a.ts": `import x from "@/missing";` })[0], /`@\/missing`, which couldn't be traced/);
+  assert.deepEqual(unsure({ "a.ts": "import(name)" }, "notes.md"), [], "only code can matter");
+  assert.deepEqual(unsure({ "a.ts": `import x from "@/generated";`, "tsconfig.json": alias }), [], "the config says where it is, and it isn't in the repository");
+  assert.match(follow({ "a.py": "import importlib\nimportlib.import_module(name)\n", "b.py": "x = 1\n" }, ["b.py"]).unsure[0], /only known when it runs/);
+  assert.match(follow({ "a.py": "def (:\n", "b.py": "x = 1\n" }, ["b.py"]).unsure[0], /couldn't be read/);
+});
+
+test("Python packages that pass things along are followed", () => {
+  const files = (use: string, init: string) => ({ "app.py": use, "ui/__init__.py": init, "ui/select.py": "pick = 1\n", "ui/other.py": "other = 1\n" });
+  hits("named", files("from ui import pick\n", "from .select import pick\n"), "ui/select.py");
+  hits("star", files("from ui import pick\n", "from .select import *\n"), "ui/select.py");
+  hits("whole package", files("import ui\nui.pick\n", "from .select import pick\n"), "ui/select.py");
+  hits("by name", files("import importlib\nimportlib.import_module('ui.select')\n", ""), "ui/select.py");
+  misses("another name", files("from ui import other\n", "from .select import pick\nfrom .other import other\n"), "ui/select.py");
+});
+
+test("a deleted file and an odd file name are handled", () => {
+  const c = change({}, { "a.ts": `import "./gone"; import "./caf\u00e9 bar";`, "caf\u00e9 bar.ts": "1" }), name = Buffer.from("caf\u00e9 bar.ts").toString("latin1");
+  assert.deepEqual([...linker(c.repo, c.head)(["a.ts"], ["gone.ts", name]).used.keys()].sort(), [name, "gone.ts"].sort());
+});

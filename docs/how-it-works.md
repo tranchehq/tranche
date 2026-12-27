@@ -113,5 +113,5 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 - A new file, or one unbroken edit, can't be divided between pieces.
 - Splits and review levels can vary between runs.
 - Approvals are saved in `~/.tranche/reviews/` on your computer. To share them with your team, [use Tranche on GitHub](github.md).
-- "Still approved" doesn't follow indirect links between files, or any links in languages it can't read.
+- "Still approved" covers what a piece's files directly import. It looks through index files, `@/` paths, workspace packages and `import()`, but not at what the imported files use in turn. It can't follow links in languages it doesn't read.
 - Your own tests don't run unless you pass `--check`.

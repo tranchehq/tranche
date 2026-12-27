@@ -1,0 +1,226 @@
+import { posix } from "node:path";
+import ts from "typescript";
+import { factsFor } from "./check.ts";
+import { git, latin1, utf8 } from "./git.ts";
+
+/** Something a file loads. No `name` means all of it. `prefix` is a path that's only finished while the program runs. */
+export type Use = { mod: string; name: string | null; level?: number; prefix?: boolean; /** Only text that looks like a path, so not finding it means nothing. */ soft?: boolean };
+/** What a file loads, and what it hands on to whoever loads it. `as` is null when it hands on everything. */
+export type Links = { uses: Use[]; passes: (Use & { as: string | null })[]; /** Why some of what it loads can't be told. */ unsure?: string };
+
+const JS = /\.[mc]?[jt]sx?$/, PAGE = /\.(vue|svelte|astro)$/, CODE = /\.([mc]?[jt]sx?|vue|svelte|astro)$/;
+const RUNTIME = "loads code by a name that's only known when it runs";
+const ALIAS = /^([@~]\/|#)/;
+
+function jsLinks(path: string, src: string): Links {
+  if (PAGE.test(path)) src = [...src.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).concat(path.endsWith(".astro") ? src.match(/^\s*---\r?\n([\s\S]*?)\n---/)?.[1] ?? [] : []).join("\n;\n");
+  const sf = ts.createSourceFile(PAGE.test(path) ? "x.tsx" : "x" + posix.extname(path), src, ts.ScriptTarget.Latest, false), out: Links = { uses: [], passes: [] };
+  const text = (n?: ts.Node) => (n && ts.isStringLiteralLike(n) ? n.text : undefined), local = new Map<string, Use>(), sent: [string, string][] = [];
+  /** `import(x)` and `require(x)`: the whole path, its fixed beginning, or nothing. */
+  const loaded = (arg: ts.Expression | undefined): Use[] | undefined => {
+    const whole = text(arg); if (whole !== undefined) return [{ mod: whole, name: null }];
+    if (arg && ts.isConditionalExpression(arg)) { const a = loaded(arg.whenTrue), b = loaded(arg.whenFalse); return a && b && [...a, ...b]; }
+    while (arg && ts.isBinaryExpression(arg)) arg = arg.left;
+    const start = text(arg) ?? (arg && ts.isTemplateExpression(arg) ? arg.head.text : "");
+    return start.includes("/") ? [{ mod: start, name: null, prefix: true }] : undefined;
+  };
+  const walk = (n: ts.Node, shown: string | null | undefined): void => {
+    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isImportEqualsDeclaration(n)) return top(n);
+    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => walk(d, ts.isIdentifier(d.name) ? d.name.text : null));
+    if (ts.isExportAssignment(n)) { if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
+    if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer) && ts.isIdentifier(n.initializer.expression) && n.initializer.expression.text === "require") {
+      const mod = text(n.initializer.arguments[0]);
+      if (mod !== undefined) for (const b of ts.isIdentifier(n.name) ? [{ name: n.name, was: null }] : n.name.elements.flatMap((e) => (ts.isBindingElement(e) && ts.isIdentifier(e.name) ? [{ name: e.name, was: e.propertyName && ts.isIdentifier(e.propertyName) ? e.propertyName.text : e.name.text }] : []))) local.set(b.name.text, { mod, name: b.was });
+    }
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const to = n.left.getText(sf).match(/^(?:module\.)?exports(?:\.(\w+))?$/);
+      if (to) {
+        shown = to[1] ?? null;
+        if (ts.isIdentifier(n.right)) sent.push([to[1] ?? "", n.right.text]);
+        else if (ts.isObjectLiteralExpression(n.right)) for (const x of n.right.properties) {
+          if (ts.isShorthandPropertyAssignment(x)) sent.push([x.name.text, x.name.text]);
+          else if (ts.isPropertyAssignment(x) && ts.isIdentifier(x.initializer)) sent.push([ts.isIdentifier(x.name) ? x.name.text : "", x.initializer.text]);
+          else if (ts.isSpreadAssignment(x) && ts.isIdentifier(x.expression)) sent.push(["", x.expression.text]);
+        }
+      }
+    }
+    if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
+      const u = loaded(n.arguments[0]);
+      if (!u) out.unsure = RUNTIME; else { out.uses.push(...u); if (shown !== undefined) out.passes.push(...u.map((x) => ({ ...x, as: shown! }))); }
+    }
+    if (ts.isStringLiteralLike(n) && (n.text.startsWith("./") || n.text.startsWith("../") || ALIAS.test(n.text))) {
+      const star = n.text.indexOf("*"); out.uses.push({ mod: star < 0 ? n.text : n.text.slice(0, star), name: null, prefix: star >= 0, soft: true });
+    }
+    ts.forEachChild(n, (c) => walk(c, shown));
+  };
+  const top = (n: ts.ImportDeclaration | ts.ExportDeclaration | ts.ImportEqualsDeclaration) => {
+    const use = (mod: string, name: string | null, bound?: string) => { const u = { mod, name }; out.uses.push(u); if (bound) local.set(bound, u); };
+    if (ts.isImportEqualsDeclaration(n)) { const m = ts.isExternalModuleReference(n.moduleReference) ? text(n.moduleReference.expression) : undefined; if (m !== undefined) use(m, null, n.name.text); return; }
+    const mod = text(n.moduleSpecifier);
+    if (ts.isImportDeclaration(n)) {
+      const b = n.importClause?.namedBindings; if (mod === undefined) return;
+      if (n.importClause?.name) use(mod, "default", n.importClause.name.text);
+      if (b && ts.isNamedImports(b)) for (const e of b.elements) use(mod, (e.propertyName ?? e.name).text, e.name.text);
+      else if (b && ts.isNamespaceImport(b)) use(mod, null, b.name.text);
+      if (!n.importClause) use(mod, null);
+      return;
+    }
+    const e = n.exportClause, hand = (as: string | null, name: string | null) => { out.uses.push({ mod: mod!, name }); out.passes.push({ mod: mod!, name, as }); };
+    if (e && ts.isNamedExports(e)) for (const x of e.elements) { const was = (x.propertyName ?? x.name).text; if (mod === undefined) sent.push([x.name.text, was]); else hand(x.name.text, was); }
+    else if (mod !== undefined) hand(e ? e.name.text : null, null);
+  };
+  try { ts.forEachChild(sf, (n) => walk(n, undefined)); } catch (e) { if (!(e instanceof RangeError)) throw e; out.unsure = "is nested too deeply to read"; }
+  // `import { a } from "./a"; export { a }` hands it on too.
+  for (const [as, name] of sent) { const u = local.get(name); if (u) out.passes.push({ ...u, as: as || null }); }
+  return out;
+}
+
+type Config = { dir: string; base?: string; paths: [string, string[]][] };
+type Package = { dir: string; name: string; entries: Record<string, string[]> };
+const strings = (x: unknown): string[] => (typeof x === "string" ? [x] : x && typeof x === "object" ? Object.values(x).flatMap(strings) : []);
+const add = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const at = m.get(k); if (at) at.push(v); else m.set(k, [v]); };
+
+/** Finds which of the changed files another file relies on, directly or through files that only pass things along, like an index file. */
+export function linker(repo: string, head: string) {
+  const text = new Map<string, string | null>(), known = new Map<string, Links>();
+  let files: string[] | undefined, here = new Map<string, string>(), partial = false, configs: Config[] = [], packages: Package[] = [], outside = new Set<string>();
+  const byKey = new Map<string, string[]>();
+
+  const read = (paths: string[]) => {
+    const need = [...new Set(paths)].filter((p) => !text.has(p) && here.has(p)); if (!need.length) return;
+    const ids = need.map((p) => here.get(p)!), list = [...new Set(ids)].join("\n") + "\n";
+    // PRs are downloaded without file contents. Get these in one go: Git would otherwise ask for them one at a time.
+    if (partial) try {
+      const lack = git(repo, ["cat-file", "--batch-check"], list, { GIT_NO_LAZY_FETCH: "1" }).split("\n").flatMap((l) => (l.endsWith(" missing") ? [l.split(" ")[0]] : []));
+      if (lack.length) git(repo, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "origin"], lack.join("\n") + "\n");
+    } catch { /* Git still gets them below, only slower */ }
+    const out = git(repo, ["cat-file", "--batch"], ids.join("\n") + "\n");
+    let at = 0;
+    for (const p of need) {
+      const end = out.indexOf("\n", at), size = out.slice(at, end).match(/^[0-9a-f]+ blob (\d+)$/)?.[1];
+      at = end + 1; if (size === undefined) { text.set(p, null); continue; }
+      text.set(p, out.slice(at, at + +size)); at += +size + 1;
+    }
+  };
+  const keys = (p: string) => { const a = p.replace(/\.(d\.[mc]?ts|[mc]?[jt]sx?|vue|svelte|astro|json)$/, ""), b = a.replace(/\.(ios|android|native|web)$/, ""); return new Set([p, a, b, b.replace(/(^|\/)index$/, "")]); };
+  const setUp = () => {
+    if (files) return;
+    // Only ordinary files: a link or a submodule has no code of its own.
+    here = new Map(git(repo, ["ls-tree", "-r", "-z", head]).split("\0").flatMap((l): [string, string][] => (l.startsWith("100") ? [[l.slice(l.indexOf("\t") + 1), l.split(/[ \t]/)[2]]] : [])));
+    files = [...here.keys()];
+    try { partial = !!git(repo, ["config", "--get-regexp", "^remote\\..*\\.(promisor|partialclonefilter)$"]); } catch { /* a full copy */ }
+    for (const p of files) for (const k of keys(p)) add(byKey, k, p);
+    const own = files.filter((p) => !/(^|\/)node_modules\//.test(p)), cfg = own.filter((p) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(p)), pkg = own.filter((p) => /(^|\/)package\.json$/.test(p));
+    read([...cfg, ...pkg]);
+    const json = (p: string) => ts.parseConfigFileTextToJson(p, text.get(p) ?? "").config ?? {}, dirOf = (p: string) => (posix.dirname(p) === "." ? "" : posix.dirname(p));
+    for (const p of cfg) {
+      const o = json(p).compilerOptions; if (!o || typeof o !== "object") continue;
+      const base = typeof o.baseUrl === "string" ? o.baseUrl : undefined, paths = Object.entries(o.paths ?? {}).map(([k, v]): [string, string[]] => [k, strings(v).map((t) => posix.join(dirOf(p), latin1(base ?? "."), latin1(t)))]);
+      if (base !== undefined || paths.length) configs.push({ dir: dirOf(p), base: base === undefined ? undefined : posix.join(dirOf(p), latin1(base)), paths });
+    }
+    configs.sort((a, b) => b.dir.length - a.dir.length);
+    for (const p of pkg) {
+      const j = json(p); for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) for (const d of Object.keys(j[k] ?? {})) outside.add(d);
+      if (typeof j.name !== "string" || !j.name || /(^|\/)(__)?(tests?|fixtures?|examples?|templates?)(__)?\//.test(p)) continue;
+      const entries: Record<string, string[]> = { ".": [j.source, j.main, j.module, j.types].flatMap(strings) };
+      if (j.exports && typeof j.exports === "object" && Object.keys(j.exports).some((k) => k.startsWith("."))) for (const [k, v] of Object.entries(j.exports)) entries[k] = [...(entries[k] ?? []), ...strings(v)];
+      else entries["."].push(...strings(j.exports));
+      packages.push({ dir: dirOf(p), name: j.name, entries });
+    }
+    for (const p of packages) outside.delete(p.name);
+  };
+
+  /** Where a path in the code could point. `sure` is false when nothing says what it means. */
+  const places = (from: string, mod: string): { at: string[]; sure: boolean; within?: string } => {
+    const m = latin1(mod.replace(/[?#].*$/, (x, i: number) => (i ? "" : x)));
+    if (/^\.\.?(\/|$)/.test(m)) return { at: [posix.join(posix.dirname(from), m)], sure: true };
+    const at: string[] = []; let mapped = false;
+    for (const c of configs) {
+      if (c.dir && !from.startsWith(c.dir + "/")) continue;
+      for (const [pattern, to] of c.paths) {
+        const [a, b] = latin1(pattern).split("*"), hit = b === undefined ? m === a : m.startsWith(a) && m.endsWith(b) && m.length >= a.length + b.length;
+        if (hit) { at.push(...to.map((t) => (b === undefined ? t : t.replace("*", () => m.slice(a.length, m.length - b.length))))); mapped ||= pattern !== "*"; }
+      }
+      if (c.base !== undefined) at.push(posix.join(c.base, m));
+    }
+    if (mapped || at.some((t) => find(t).length)) return { at, sure: true };
+    const p = packages.filter((x) => m === latin1(x.name) || m.startsWith(latin1(x.name) + "/")).sort((a, b) => b.name.length - a.name.length)[0];
+    if (p) {
+      const sub = m.slice(latin1(p.name).length + 1), inside = (x: string) => posix.join(p.dir, x), key = sub ? "./" + sub : ".";
+      const listed = Object.entries(p.entries).flatMap(([k, v]) => { const [a, b] = k.split("*"); return k === key ? v : b !== undefined && key.startsWith(a) && key.endsWith(b) ? v.map((x) => x.replaceAll("*", () => key.slice(a.length, key.length - b.length))) : []; }).map(latin1);
+      // What's published is often built from `src`, and only that is in the repository.
+      const all = [...listed, ...listed.map((x) => x.replace(/^(\.\/)?(dist|lib|build|out)\/((cjs|esm|types)\/)?/, "src/").replace(/\.d\.[mc]?ts$/, "")), ...(sub ? [sub, `src/${sub}`] : ["src/index", "index"])].map(inside);
+      return { at: all, sure: all.some((t) => find(t).length), within: p.dir };
+    }
+    if (mod.startsWith("node:") || outside.has(mod.split("/").slice(0, mod.startsWith("@") ? 2 : 1).join("/"))) return { at: [], sure: true };
+    // Nothing says where this points. Any file whose path ends the same way might be the one.
+    const rest = m.split("/").slice(1).join("/").replace(JS, "");
+    const same = rest ? (ALIAS.test(m) ? files!.concat(extra) : extra).filter((f) => CODE.test(f) && [...keys(f)].some((k) => k === rest || k.endsWith("/" + rest))) : [];
+    return { at: same, sure: same.length > 0 || !ALIAS.test(m) };
+  };
+  let extra: string[] = [], extraKeys = new Map<string, string[]>();
+  const find = (t: string) => { const k = t.replace(/\/$/, "").replace(/^\.$/, ""), ks = new Set([k, k.replace(JS, "")]); return [...new Set([...ks].flatMap((x) => [...(byKey.get(x) ?? []), ...(extraKeys.get(x) ?? [])]))]; };
+
+  const stem = (p: string) => p.replace(/\.pyi?$/, "").replace(/(^|\/)__init__$/, "");
+  let pys = new Map<string, string[]>(), changed = new Set<string>();
+  const python = (from: string, u: Use): string[] => {
+    const rel = latin1(u.mod).replaceAll(".", "/"), fits = (r: string) => pys.get(posix.basename(r)) ?? [];
+    const get = (r: string): string[] => {
+      if (u.level) { let d = posix.dirname(from); for (let i = 1; i < u.level; i++) d = posix.dirname(d); const t = posix.join(d, r).replace(/^\.$/, "").replace(/\/$/, ""); return fits(t).filter((p) => stem(p) === t); }
+      if (!r) return [];
+      // Any changed file that fits counts. An unchanged one is only followed if its folder could be where imports start.
+      return fits(r).filter((p) => stem(p) === r || (stem(p).endsWith("/" + r) && (changed.has(p) || !here.has(`${stem(p).slice(0, -r.length - 1)}/__init__.py`))));
+    };
+    const sub = u.name ? get(rel ? `${rel}/${latin1(u.name)}` : latin1(u.name)) : [];
+    return sub.length ? sub : get(rel);
+  };
+
+  const linksOf = (paths: string[]) => {
+    const need = paths.filter((p) => !known.has(p)); read(need);
+    const py = new Map(need.filter((p) => p.endsWith(".py") && text.get(p) != null).map((p) => [p, text.get(p)!])), facts = py.size ? factsFor(py) : new Map();
+    for (const p of need) {
+      const s = text.get(p), f = facts.get(p);
+      known.set(p, s == null ? { uses: [], passes: [] } : CODE.test(p) ? jsLinks(p, utf8(s)) : f?.links ? { uses: f.links.uses, passes: f.links.passes, ...(f.links.runtime ? { unsure: RUNTIME } : {}) } : f?.error ? { uses: [], passes: [], unsure: "couldn't be read" } : { uses: [], passes: [] });
+    }
+  };
+
+  return (mine: Iterable<string>, others: string[]): { used: Map<string, string | null>; unsure: string[] } => {
+    const start = [...mine].filter((p) => CODE.test(p) || p.endsWith(".py")), used = new Map<string, string | null>(), unsure = new Set<string>();
+    if (!start.length || !others.length) return { used, unsure: [] };
+    setUp();
+    // Files the push deleted aren't in the repository any more, but code can still ask for them.
+    extra = others; extraKeys = new Map(); for (const p of others) for (const k of keys(p)) add(extraKeys, k, p);
+    changed = new Set(others); pys = new Map();
+    for (const p of new Set([...files!, ...others])) if (/\.pyi?$/.test(p)) add(pys, posix.basename(stem(p)), p);
+    const done = new Set<string>(), say = (p: string, why: string) => { if (others.some((o) => (p.endsWith(".py") ? /\.pyi?$/ : CODE).test(o))) unsure.add(`\`${utf8(p).replace(/[`\n]/g, "")}\` ${why}`); };
+    const clean = (s: string) => s.replace(/[`\s]/g, "").slice(0, 80);
+    let next: { file: string; use: Use; first: string }[] = [];
+    linksOf(start);
+    for (const p of start) { const l = known.get(p)!; if (l.unsure) say(p, l.unsure); next.push(...l.uses.map((use) => ({ file: p, use, first: p }))); }
+    while (next.length) {
+      const through: { file: string; name: string | null; first: string }[] = [];
+      for (const { file, use, first } of next) {
+        let to: string[];
+        if (file.endsWith(".py")) to = python(file, use);
+        else {
+          const at = places(file, use.mod);
+          to = use.prefix ? others.filter((o) => at.at.some((t) => o.startsWith(t))) : at.at.flatMap(find);
+          if (!at.sure && !use.soft && (!at.within || others.some((o) => CODE.test(o) && o.startsWith(at.within ? at.within + "/" : "")))) say(file, `uses \`${clean(use.mod)}\`, which couldn't be traced to a file`);
+        }
+        for (const t of to) {
+          if (changed.has(t) && t !== first && !start.includes(t) && !used.has(t)) used.set(t, start.includes(file) ? null : file);
+          const id = `${t}\0${use.name}`; if (done.has(id) || !(CODE.test(t) || t.endsWith(".py"))) continue;
+          done.add(id); through.push({ file: t, name: use.name, first });
+        }
+      }
+      if (done.size > 5000) { say(start[0], "has too many links to follow"); break; }
+      linksOf([...new Set(through.map((t) => t.file))]);
+      next = through.flatMap(({ file, name, first }) => {
+        // Importing a whole Python module isn't asking for everything it imports, unless it's a package's front page.
+        if (name === null && file.endsWith(".py") && !file.endsWith("__init__.py")) return [];
+        return known.get(file)!.passes.filter((p) => name === null || p.as === null || p.as === name).map(({ as, ...p }) => ({ file, first, use: as === null && p.name === null ? { ...p, name } : p }));
+      });
+    }
+    return { used, unsure: [...unsure] };
+  };
+}

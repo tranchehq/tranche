@@ -4,10 +4,11 @@ import { join, posix } from "node:path";
 import ts from "typescript";
 import { codeOnly } from "./comments.ts";
 import { utf8, withInput } from "./git.ts";
+import type { Use } from "./links.ts";
 import { labelOf, langOf, namesFor } from "./langs.ts";
 import { python } from "./tools.ts";
 
-type Facts = { error?: string; names?: string[] | null; imports?: [number, string, string | null][]; undefined?: string[]; ast?: string };
+type Facts = { error?: string; names?: string[] | null; imports?: [number, string, string | null][]; undefined?: string[]; ast?: string; /** Python only. */ links?: { uses: Use[]; passes: (Use & { as: string | null })[]; runtime: boolean } };
 const JS = /\.(ts|tsx|js|jsx|mts|mjs)$/;
 const cache = new Map<string, Facts>();
 
