@@ -36,6 +36,6 @@ One of Tranche's tests does a whole review of a local branch, from the split to 
 
 - **It isn't a firewall.** It stops mistakes, not someone determined to get around it. They could change their copy of Tranche, or paste code somewhere else. To enforce it, block AI services on your network too.
 - **The log is for checking, not evidence.** It's on each person's computer, and they can edit it.
-- **GitHub still sees what you send it.** Tranche downloads PRs from GitHub, and `tranche share` and `tranche watch` post piece titles and advice there. To stay off GitHub, review a local branch: `tranche main..my-branch`.
+- **GitHub still sees what you send it.** Tranche downloads PRs from GitHub, and `tranche share` and `tranche watch` post piece titles, advice and possible bugs there. To stay off GitHub, review a local branch: `tranche main..my-branch`.
 - PR links only work with github.com, not GitHub Enterprise Server or GitLab. Local branches work with any of them.
 - `--check` runs the project's own command, which can use the network.

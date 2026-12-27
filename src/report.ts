@@ -7,8 +7,8 @@ import { basicCheckLines } from "./check.ts";
 import { git, latin1, utf8, visible } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
-import { ADDED, advicePrompt, askFor, makePlan, settle, shortened, type Advise, type Ask } from "./plan.ts";
-import { advised, describe, edits, outdated, regroup, statuses, unadvised, unread, UNRATED, type Review } from "./review.ts";
+import { ADDED, advicePrompt, askFor, makePlan, readAgain, readPrompts, settle, shortened, type Advise, type Ask, type Read } from "./plan.ts";
+import { advised, describe, edits, outdated, regroup, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { before as was, readChange } from "./units.ts";
@@ -62,10 +62,13 @@ function tidy(repo: string, here: string, count: number, replaces?: RegExp) {
   for (const b of mine) if (b.startsWith(here) ? Number(b.slice(here.length)) > count : replaces?.test(b)) try { git(repo, ["branch", "-D", "--", b]); } catch { /* checked out */ }
 }
 
-export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; to?: Choice; /** Used in place of `to` by the tests. */ ask?: Ask; /** Writes new advice for pieces that changed. Without it, old advice is kept and marked as old. */ advise?: Advise; log?: (s: string) => void };
+/** What a deep read found. `clean` makes the AI's words safe to show. */
+export const bugList = ({ bugs, oldBugs }: { bugs?: string[]; oldBugs: boolean }, clean = (s: string) => s) => (bugs?.length ? [`**Possible bugs${oldBugs ? ", found before the last changes" : ""}:**`, "", ...bugs.map((b) => `- ${clean(b)}`), ""] : []);
+
+export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; to?: Choice; /** Used in place of `to` by the tests. */ ask?: Ask; /** Writes new advice for pieces that changed. Without it, old advice is kept and marked as old. */ advise?: Advise; /** Reads each piece again, only to look for bugs. */ read?: Read; log?: (s: string) => void };
 
 /** Splits the change, or keeps the split already under review, and works out what to say about each piece. */
-export async function analyze(src: Source, { url, before, reuse, check: check_, cfg = {}, to = { ai: "claude" }, ask, advise, log = () => {} }: Options) {
+export async function analyze(src: Source, { url, before, reuse, check: check_, cfg = {}, to = { ai: "claude" }, ask, advise, read, log = () => {} }: Options) {
   const c = readChange(src.repo, src.base, src.head);
   if (!c.units.length) throw new Error("This PR changes nothing.");
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
@@ -97,6 +100,16 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     } catch (e) { log(`couldn't get new advice, so the old advice is marked as old: ${(e as Error).message}`); }
   }
 
+  let missed: number[] = [];
+  if (read) {
+    // What's approved, or was already read like this, doesn't need it again.
+    const prompts = plan.pieces.map((p, i) => (review?.pieces[i].state === "approved" || p.read === version(p, prints) ? [] : readPrompts(src.title, plan.pieces, i, c.units, plan.steps.at(-1)!.contents, generated))), n = prompts.filter((x) => x.length).length;
+    if (n) log(`${n === plan.pieces.length ? `split into ${n} piece${n === 1 ? "" : "s"}; now` : "now"} reading ${n === 1 ? "one piece" : `${n} pieces`} in full to look for bugs`);
+    // An open model runs on one computer, which usually handles one request at a time.
+    ({ pieces: plan.pieces, missed } = await readAgain(plan.pieces, prompts, read, to.ai === "ollama" ? 1 : 4, (p) => version(p, prints), log));
+  }
+  const inFull = plan.pieces.filter((p) => p.read === version(p, prints));
+
   let rules = "";
   for (const p of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) { try { rules = utf8(git(c.repo, ["show", `${c.base}:${p}`])); break; } catch { /* try the next place */ } }
 
@@ -108,7 +121,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     const us = c.units.filter((u) => p.units.includes(u.id)), paths = [...new Set(us.map((u) => u.path))];
     // Advice about an earlier version can be wrong now, so it's kept apart from what is known about this one.
     const rate = (reason: string) => judge(i ? plan.steps[i - 1] : empty, plan.steps[i], { risk: p.risk, reason }, { units: us, generated, cfg }), full = rate(p.reason), old = outdated(p, prints) && full.why.endsWith(p.reason);
-    const verdict = { level: full.level, why: old ? rate("").why.trim() : full.why, oldAdvice: old ? p.reason : undefined };
+    const verdict = { level: full.level, why: old ? rate("").why.trim() : full.why, oldAdvice: old ? p.reason : undefined, oldBugs: !p.read?.startsWith(version(p, prints)) };
     const total = size(us), gen = size(us.filter((u) => generated.has(u.path)));
     const moved = movedLines(us.filter((u) => !generated.has(u.path))).lines;
     parent = git(c.repo, ["commit-tree", plan.steps[i].tree, "-p", parent], latin1(`${p.title}\n\n${p.purpose}\n`)).trim();
@@ -131,7 +144,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     return s === "changed" ? `**${unread(r.review!)} new line${unread(r.review!) === 1 ? "" : "s"} to read**, ${whole} in the piece` : s === "approved" || s === "waiting" || s === "recheck" ? `nothing new in it, ${whole} in the piece` : `**${whole} to review**`;
   };
   const show = `tranche show ${url ?? src.from ?? ""}`.trim();
-  const cutShort = c.units.filter((u) => !generated.has(u.path) && shortened(u)).length;
+  const cutShort = c.units.filter((u) => !generated.has(u.path) && shortened(u) && !inFull.some((p) => p.units.includes(u.id))).length;
   const md = visible([
     `# ${src.title}`, "", `${url ?? src.from ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...(review ? reviewSummary(review) : []),
@@ -140,13 +153,15 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
       ...(r.review && r.review.state !== "changed" ? describe(r.review) : []), r.purpose, "",
-      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- \`${utf8(p)}\``), "", `See the code: \`${show} ${i + 1}\``, "",
+      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...bugList(r), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- \`${utf8(p)}\``), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,
     ...basicCheckLines(c.files.map((f) => f.path), plan.steps.at(-1)!.contents),
     ...(cutShort ? [`- ⚠️ The AI only saw the start of ${cutShort} long edit${cutShort > 1 ? "s" : ""}, so check the rest without its help.`] : []),
     check_ ? `- ${rows.every((r) => r.check === "passed") ? "✅" : "❌"} \`${check_}\` on every step.` : "- ⚪ The project's own tests were not run.",
+    ...(missed.length ? [`- ⚠️ Piece${missed.length > 1 ? "s" : ""} ${missed.join(", ")} couldn't be read in full to look for bugs. Run it with \`--deep\` again to retry.`] : []),
+    ...(inFull.length ? [`- ⚪ AI read ${inFull.length === plan.pieces.length ? "every piece" : `${inFull.length} of ${plan.pieces.length} pieces`} in full to look for bugs. It misses most of them, so an empty list doesn't mean there are none.`] : []),
     ...(plan.merged ? [`- ⚠️ ${plan.merged} pair${plan.merged > 1 ? "s" : ""} of pieces could not stand alone and were joined.`] : []), "",
   ].join("\n"));
   return { c, plan, rows, review, md, all, headTree };

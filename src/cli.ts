@@ -9,7 +9,7 @@ import { choose, where, type Choice } from "./choice.ts";
 import { main as actionMain, planComment } from "./action.ts";
 import { git, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
-import { adviseWith } from "./plan.ts";
+import { adviseWith, readWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
 import { approve, load, save, snapshot, type Review } from "./review.ts";
 import type { Config } from "./risk.ts";
@@ -34,6 +34,7 @@ tranche where                    which AI your code is sent to, and what was sen
   --fix                 for changes: have Claude make the fix right away, on a branch of its own
   --min-lines 300       for watch: skip smaller PRs
   --ai copilot          use GitHub Copilot instead of Claude. For an open model on your computer: ollama
+  --deep                read every piece again to look for bugs. Finds more, and uses about 5 times as much of your AI plan
   --version
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
@@ -86,7 +87,7 @@ async function fix(repo: string, r: Review, link: string | undefined, name: stri
   console.log(`Then see what's left to review: tranche ${again}`);
 }
 
-async function watch(repo: string, minLines: number, to: Choice) {
+async function watch(repo: string, minLines: number, to: Choice, deep: boolean) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !(minLines > 0)) throw new Error("Tell it which repo to watch: tranche watch owner/repo");
   need(["git", "gh", ...(to.ai === "ollama" ? [] : [to.ai])]); needSetup(repo);
   const h = hub(repo), seen = new Set<string>();
@@ -95,7 +96,7 @@ async function watch(repo: string, minLines: number, to: Choice) {
     try {
       await look(h, seen, minLines, async (n) => {
         const url = `https://github.com/${repo}/pull/${n}`, src = fetchPr(url);
-        const { c, plan } = await analyze(src, { url, to, log });
+        const { c, plan } = await analyze(src, { url, to, read: deep ? readWith({ ...to, about: src.label }) : undefined, log });
         save(reviewFile(prKey(url)), snapshot(c, plan.pieces));
         log(`#${n}: ${plan.pieces.length} pieces, shared at ${share(url)}`);
       }, log);
@@ -105,7 +106,7 @@ async function watch(repo: string, minLines: number, to: Choice) {
 }
 
 async function main() {
-  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
+  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, deep: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
   // main..my-branch, in the repository this is run from.
   const at = ["approve", "changes", "show", "fix"].includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
   if (range && !v.repo) {
@@ -148,7 +149,7 @@ async function main() {
     return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
-  if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to);
+  if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to, !!v.deep);
   if (positionals[0] === "github-action") return actionMain();
   if (positionals[0]) parsePr(positionals[0]);
   need(positionals[0] ? ["git", "gh"] : ["git"]);
@@ -164,7 +165,7 @@ async function main() {
   const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
   const cfgPath = join(process.cwd(), "tranche.json");
   const cfg: Config = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-  const { c, plan, rows, md } = await analyze(src, { url: positionals[0], before, reuse: approvals.length > 0 && !v.replan, check: v.check, cfg, to, advise: adviseWith({ ...to, about: src.label }), log });
+  const { c, plan, rows, md } = await analyze(src, { url: positionals[0], before, reuse: (approvals.length > 0 || (!!v.deep && before?.head === src.head)) && !v.replan, check: v.check, cfg, to, advise: adviseWith({ ...to, about: src.label }), read: v.deep ? readWith({ ...to, about: src.label }) : undefined, log });
   mkdirSync(join(DATA, "reports"), { recursive: true });
   const file = join(DATA, "reports", src.label);
   writeFileSync(file + ".md", md);
