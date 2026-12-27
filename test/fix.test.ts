@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -23,9 +23,8 @@ test("a fix is made on a copy, and anything outside the piece is named", async (
   assert.equal((await go(() => {})).commit, undefined); assert.equal(saveFix(c.repo, "x", good.commit!), "tranche-fix/x"); assert.equal(saveFix(c.repo, "x", wide.commit!), "tranche-fix/x-2", "an earlier fix is kept");
 });
 
-test("the copy has no Git folder and no working links, and links survive the fix", async (t) => {
-  if (process.platform === "win32") return t.skip("links need special rights on Windows");
-  const c = change({ "a.txt": "a\n" }, { "a.txt": "b\n" }); symlinkSync("/etc/hosts", join(c.repo, "link")); git(c.repo, ["add", "-A"]); git(c.repo, ["commit", "-qm", "link"]); const head = git(c.repo, ["rev-parse", "HEAD"]).trim();
+test("the copy has no Git folder and no working links, and links survive the fix", async () => {
+  const c = change({ "a.txt": "a\n" }, { "a.txt": "b\n" }); git(c.repo, ["update-index", "--add", "--cacheinfo", `120000,${git(c.repo, ["hash-object", "-w", "--stdin"], "/etc/hosts").trim()},link`]); git(c.repo, ["commit", "-qm", "link"]); const head = git(c.repo, ["rev-parse", "HEAD"]).trim();
   let saw = {}; const r = await runFix(c.repo, head, "p", "m\n", async (_, d) => { saw = { git: existsSync(join(d, ".git")), link: lstatSync(join(d, "link")).isSymbolicLink() }; writeFileSync(join(d, "a.txt"), "c\n"); return ""; });
   assert.deepEqual(saw, { git: false, link: false }); assert.equal(git(c.repo, ["diff", "--name-only", head, r.commit!]).trim(), "a.txt"); assert.match(git(c.repo, ["ls-tree", r.commit!, "link"]), /^120000/);
   await assert.rejects(runFix(c.repo, head, "p", "m\n", async (_, d) => { mkdirSync(join(d, "sub")); git(join(d, "sub"), ["init", "-q"]); git(join(d, "sub"), ["commit", "-qm", "x", "--allow-empty"]); return ""; }), /repository inside/);

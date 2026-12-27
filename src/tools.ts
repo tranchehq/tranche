@@ -43,3 +43,10 @@ export function python(): Start {
   if (!py) throw lost("python3");
   return py;
 }
+
+/**
+ * Text that's safe in a command people copy. Branch names come from strangers. PowerShell and the older Command Prompt only
+ * agree on double quotes, and some characters still do things inside those, so names with them aren't printed.
+ */
+export const quote = (s: string, windows = process.platform === "win32") =>
+  /^[\w./-]+$/.test(s) ? s : !windows ? `'${s.replaceAll("'", "'\\''")}'` : /["$`%!\u201c-\u201f\p{Cc}]/u.test(s) ? "NAME-WITH-SYMBOLS" : `"${s}"`;

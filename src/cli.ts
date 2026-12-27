@@ -15,7 +15,7 @@ import { approve, load, save, snapshot, type Review } from "./review.ts";
 import type { Config } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { hub, look } from "./watch.ts";
-import { tool } from "./tools.ts";
+import { quote, tool } from "./tools.ts";
 
 const USAGE = `tranche <github PR link>
 tranche main..my-branch          a local branch, compared with main
@@ -38,7 +38,6 @@ tranche where                    which AI your code is sent to, and what was sen
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
 Only share and watch post anything to GitHub.`;
-const quote = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
 const log = (s: string) => console.error("  " + s);
 /** Approvals live here, on this machine only. */
 const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g, "_") + ".json");

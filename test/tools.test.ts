@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { onWindows } from "../src/tools.ts";
+import { onWindows, quote } from "../src/tools.ts";
 
 test("on Windows, programs come from PATH and never from the current folder", () => {
   const top = mkdtempSync(join(tmpdir(), "tranche-tools-")), a = join(top, "a"), b = join(top, "b"), here = process.cwd();
@@ -15,4 +15,10 @@ test("on Windows, programs come from PATH and never from the current folder", ()
   assert.deepEqual(go("older"), ["NODE", [join(a, "node_modules", "x", "old.js")]]);
   assert.throws(() => go("odd"), /can't find odd/, "other scripts would need a shell");
   try { process.chdir(top); assert.throws(() => go("evil"), { code: "ENOENT" }); } finally { process.chdir(here); }
+});
+
+test("a branch name can't add to a command people copy", () => {
+  assert.deepEqual(["feat/x", "a b;c", "it's"].map((s) => quote(s, false)), ["feat/x", "'a b;c'", "'it'\\''s'"]);
+  assert.deepEqual(["feat/x", "C:\\my code", "a&calc", "it's", "a:b"].map((s) => quote(s, true)), ["feat/x", '"C:\\my code"', '"a&calc"', '"it\'s"', '"a:b"']);
+  for (const bad of ['a"&calc', "$(calc)", "`calc", "%PATH%", "a\u201d;calc", "a!b"]) assert.equal(quote(bad, true), "NAME-WITH-SYMBOLS");
 });
