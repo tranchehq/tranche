@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linker } from "../src/links.ts";
+import { linker, named } from "../src/links.ts";
 import { change, type Files } from "./helper.ts";
 
 const SELECT = "export const pick = 1;\nexport default 2;\n";
@@ -70,4 +70,13 @@ test("Python packages that pass things along are followed", () => {
 test("a deleted file and an odd file name are handled", () => {
   const c = change({}, { "a.ts": `import "./gone"; import "./caf\u00e9 bar";`, "caf\u00e9 bar.ts": "1" }), name = Buffer.from("caf\u00e9 bar.ts").toString("latin1");
   assert.deepEqual([...linker(c.repo, c.head)(["a.ts"], ["gone.ts", name]).used.keys()].sort(), [name, "gone.ts"].sort());
+});
+
+test("a file named by its path counts as used, in any language", () => {
+  const uses = (path: string, src: string, other: string) => named(path, src, [other]).length === 1;
+  assert.ok(uses("app/Make.php", "<?php\n$this->path('/stubs/view.inline.stub');", "app/stubs/view.inline.stub"));
+  assert.ok(uses("snap/build.yaml", "command: snap/launch\n", "snap/launch")); assert.ok(uses("a/x.rb", `load "helper.data"`, "a/helper.data"));
+  assert.ok(!uses("app/Make.php", "<?php\n$this->path('/stubs/view.stub');", "app/stubs/view.inline.stub")); assert.ok(!uses("a.sh", "run stubs/view.stub.bak", "stubs/view.stub"), "a longer name is another file");
+  assert.ok(!uses("a/x.rb", `load "helper.data"`, "b/helper.data"), "same name in another folder"); assert.ok(!uses("docs/a.md", "see src/a.go", "src/a.go"), "documents only mention it");
+  assert.ok(!uses("a.go", "package a\n// see src/b.go\n", "src/b.go"), "comments only mention it");
 });

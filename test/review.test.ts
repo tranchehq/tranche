@@ -42,6 +42,11 @@ test("a push only reopens what it touched, plus code that imports it", () => {
   assert.match(describe(s.all[2]).join(), /it uses `a\.py`, which changed\. The new lines are shown in piece 1,/);
 });
 
+test("a comment in a file it uses doesn't reopen a piece, but any code does", () => {
+  const { c, r } = start(), after = (line: string) => now(push(c, { "a.py": put("a", 5, "a5 = 'new'\n") + line }), r).state["use.py"];
+  assert.equal(after("# a note\n"), "approved"); assert.equal(after("x = 1\n"), "recheck"); assert.equal(after("# type: ignore\n"), "recheck", "a comment that tools obey");
+});
+
 test("a second edit in an approved file reopens that piece and shows only the new edit", () => {
   const { c, r } = start(), b = body("b"); b[5] = "b5 = 'new'\n"; b[25] = "b25 = 'extra'\n";
   const s = now(push(c, { "b.py": b.join("") }), r);
@@ -153,4 +158,14 @@ test("merging the base branch doesn't add reading, but the author's own new line
   const more = now(merged({ 5: "mine 2\n", 28: "main too\n" }), r).all[0], text = describe(more).join("\n");
   assert.equal(more.state, "changed"); assert.equal(unread(more), 4, "the same text as a base edit, added by the author, still counts");
   assert.match(text, /\+mine 2/); assert.match(text, /b\.py:29/); assert.doesNotMatch(text, /^[-+]main$/m); assert.match(text, /base branch are left out/);
+});
+
+test("edits close together are shown once, as git diff would", () => {
+  const { c, r } = start(), edit = (...at: number[]) => { const b = body("b"); b[5] = "b5 = 'new'\n"; for (const i of at) b[i] = `b${i} = 'more'\n`; return b.join(""); };
+  const shown = (...at: number[]) => describe(now(push(c, { "b.py": edit(...at) }), r).all[1]).join("\n").match(/```diff\n([\s\S]*?)\n```/)![1].split("\n");
+  const near = shown(12, 14, 20); assert.equal(new Set(near).size, near.length, "no line is repeated"); assert.equal(near.filter((l) => l.startsWith("@@")).length, 1); assert.equal(near.filter((l) => /^b\.py:/.test(l)).length, 1);
+  // Three lines above, 9 lines from the first edit to the last with 3 of them shown twice, and three below.
+  assert.deepEqual(near.slice(2).map((l) => l[0] + l.slice(1).split(" ")[0]), [" b9", " b10", " b11", "-b12", "+b12", " b13", "-b14", "+b14", " b15", " b16", " b17", " b18", " b19", "-b20", "+b20", " b21", " b22", " b23"]);
+  const far = shown(12, 25); assert.equal(far.filter((l) => l.startsWith("@@")).length, 2, "edits far apart stay apart"); assert.ok(!far.some((l) => /b18/.test(l)));
+  assert.equal(shown(12, 13).filter((l) => /^[-+]b/.test(l)).length, 4, "edits side by side keep every line");
 });

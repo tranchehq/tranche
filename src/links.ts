@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import ts from "typescript";
 import { factsFor } from "./check.ts";
+import { codeOnly } from "./comments.ts";
 import { git, latin1, utf8 } from "./git.ts";
 
 /** Something a file loads. No `name` means all of it. `prefix` is a path that's only finished while the program runs. */
@@ -223,4 +224,15 @@ export function linker(repo: string, head: string) {
     }
     return { used, unsure: [...unsure] };
   };
+}
+
+const PROSE = /\.(mdx?|txt|rst|adoc|snap|lock|svg)$|(^|\/)(CHANGELOG|LICENSE)/i;
+/** Which of `others` a file names by path, like a template, a script or a config file. It needs the folder too, unless they share one. */
+export function named(path: string, src: string, others: string[]): string[] {
+  if (PROSE.test(path)) return [];
+  const text = codeOnly(path, src) ?? src, esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return others.filter((o) => {
+    const [dir, file] = o.split("/").slice(-2); if (!file || !text.includes(file)) return false;
+    return new RegExp(`(^|[^\\w.-])${esc(dir)}/${esc(file)}(?![\\w-]|\\.\\w)`).test(text) || (posix.dirname(o) === posix.dirname(path) && new RegExp(`(["'\`])(\\./|/)?${esc(file)}\\1`).test(text));
+  });
 }

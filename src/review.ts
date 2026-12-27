@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { sameProgram } from "./check.ts";
 import { git, latin1, utf8, visible } from "./git.ts";
 import { reliesOn } from "./langs.ts";
-import { linker } from "./links.ts";
+import { linker, named } from "./links.ts";
 import { ADDED, type Piece } from "./plan.ts";
 import { changedLines, DIFF, hunksIn, lines, type Change, type Unit } from "./units.ts";
 
@@ -89,10 +90,21 @@ export function regroup(c: Change, r: Review): Piece[] {
   return extra.length ? [...kept, { title: ADDED, purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: UNRATED, units: extra }] : kept;
 }
 
-/** A change with the three lines above and below it, so it can be read where it stands. */
-function around(hunk: string, file: string[], from: number, count: number): string {
-  const first = count ? from - 1 : from, show = (ls: string[]) => ls.map((l) => " " + (l.endsWith("\n") ? l : l + "\n")).join(""), [, head, body] = hunk.match(/^(@@[^\n]*\n)?([\s\S]*)$/)!;
-  return (head ?? "") + show(file.slice(Math.max(0, first - 3), first)) + (body.endsWith("\n") ? body : body + "\n") + show(file.slice(first + count, first + count + 3));
+/** One change in a file. `first` is how many lines are above it, and `count` how many it has now. */
+type Hunk = { head: string; body: string; first: number; count: number };
+const hunk = (text: string, from: number, count: number): Hunk => { const [, head, body] = text.match(/^(@@[^\n]*\n)?([\s\S]*)$/)!; return { head: head ?? "", body: body.endsWith("\n") ? body : body + "\n", first: count ? from - 1 : from, count }; };
+/**
+ * Changes in one file, from top to bottom, each with the three lines above and below it, so they can be read where they stand. Lines
+ * between two neighbours are shown once, and the second then carries straight on from the first.
+ */
+function around(hunks: Hunk[], file: string[]): { text: string; on: boolean }[] {
+  const show = (from: number, to: number) => file.slice(Math.max(0, from), Math.max(0, from, to)).map((l) => " " + (l.endsWith("\n") ? l : l + "\n")).join("");
+  let shown = -1;
+  return hunks.map((h, i) => {
+    const top = Math.max(0, h.first - 3, Math.min(shown, h.first)), on = top === shown, end = h.first + h.count, next = hunks[i + 1];
+    shown = Math.min(file.length, end + 3, next && next.first >= end ? next.first : Infinity);
+    return { text: (on ? "" : h.head) + show(top, h.first) + h.body + show(end, shown), on };
+  });
 }
 
 export type Status = {
@@ -109,7 +121,7 @@ export type Status = {
   /** Who asked for changes the last time this was read, and what they said. */
   asked?: { by: string; said: string[] };
   /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
-  fresh: { unit: Unit; at: number; text: string; lines: number }[];
+  fresh: { unit: Unit; at: number; text: string; lines: number; /** Carries straight on from the one before it. */ on?: boolean }[];
   /** The version it was last read in. */
   from?: string;
 };
@@ -123,41 +135,51 @@ function changedPaths(c: Change, old: string): string[] | null {
 export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; gone: string[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
   const follow = linker(c.repo, c.head), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
-  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Set<string>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, { at: number; text: string }[]> | null>();
+  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Set<string>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
   const hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, from, to]));
   /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
   const baseEdits = (path: string, head: string): string[] => {
     try { const was = git(c.repo, ["merge-base", head, c.base]).trim(); return was === c.base ? [] : hunksOf(`${was}:${path}`, `${c.base}:${path}`).map((h) => h[6]); } catch { return []; }
   };
   /** What differs from the last version of a file that was read completely, shared out among its unread edits. Null if there was none. */
-  const compare = (path: string): Map<string, { at: number; text: string }[]> | null => {
+  const compare = (path: string): Map<string, Hunk[]> | null => {
     const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1), open = c.units.filter((u) => u.path === path && isOpen(u));
     if (!last || (!last.whole && seen.filter((a) => a.head === last.head).length !== last.of)) return null;
     try {
-      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last.head), parts = new Map<string, { at: number; text: string }[]>(open.map((u) => [u.id, []])), now = lines(c.blob(es.get(open[0].id)!.blob));
+      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last.head), parts = new Map<string, Hunk[]>(open.map((u) => [u.id, []]));
       if (!hunks.length && last.blob !== es.get(open[0].id)!.blob) return null;
       for (const h of hunks) {
         const count = +(h[4] ?? 1), from = +h[3], to = from + Math.max(0, +(h[4] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
         // Merging or rebasing brings in edits the PR didn't make. Leave out the ones that match exactly and touch none of the PR's lines.
         const same = theirs.indexOf(h[6]);
         if (same >= 0 && !c.units.some((u) => u.path === path && gap(u) === 0)) { theirs.splice(same, 1); fromBase.add(path); continue; }
-        parts.get(open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id)!.push({ at: Math.max(1, from), text: around(h[0], now, from, count) });
+        parts.get(open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id)!.push(hunk(h[0], from, count));
       }
       // When a push throws out much of what was read, the edits that are left can be quicker to read than what changed.
-      const differs = [...parts.values()].flat().reduce((a, h) => a + changedLines(h.text), 0);
+      const differs = [...parts.values()].flat().reduce((a, h) => a + changedLines(h.body), 0);
       if (differs > open.reduce((a, u) => a + u.added + u.removed, 0)) { afresh.add(path); return null; }
       return parts;
     } catch { return null; }
   };
-  const fresh = (unit: Unit) => {
-    if (!diffs.has(unit.path)) diffs.set(unit.path, compare(unit.path));
-    const hunks = diffs.get(unit.path)?.get(unit.id);
-    if (!hunks) {
-      const text = unit.kind === "edit" ? around(latin1(unit.text), lines(c.blob(es.get(unit.id)!.blob)), unit.newStart, unit.newCount) : unit.text;
-      return { unit, at: Math.max(1, unit.newStart), text: unit.kind === "edit" ? utf8(text) : text, lines: unit.added + unit.removed };
+  /** The unread edits of one piece, as they're shown. */
+  const fresh = (units: Unit[]): Status["fresh"] => {
+    const all = units.map((unit) => {
+      if (!diffs.has(unit.path)) diffs.set(unit.path, compare(unit.path));
+      return { unit, hunks: diffs.get(unit.path)?.get(unit.id) ?? (unit.kind === "edit" ? [hunk(latin1(unit.text), unit.newStart, unit.newCount)] : null) };
+    }), shown = new Map<Hunk, { text: string; on: boolean }>();
+    for (const path of new Set(units.map((u) => u.path))) {
+      const hs = all.filter((x) => x.unit.path === path).flatMap((x) => x.hunks ?? []); if (!hs.length) continue;
+      around(hs, lines(c.blob(es.get(all.find((x) => x.unit.path === path)!.unit.id)!.blob))).forEach((x, i) => shown.set(hs[i], x));
     }
-    const text = hunks.map((h) => h.text).join("");
-    return { unit, at: hunks[0]?.at ?? unit.newStart, text: utf8(text) || "(this edit is the same; the code right around it changed)", lines: changedLines(text) };
+    return all.map(({ unit, hunks }) => {
+      if (!hunks) return { unit, at: Math.max(1, unit.newStart), text: unit.text, lines: unit.added + unit.removed };
+      const h = hunks[0], text = hunks.map((x) => shown.get(x)!.text).join("");
+      return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(h && shown.get(h)!.on ? { on: true } : {}) };
+    });
+  };
+  const texts = new Map<string, string | null>(), text = (head: string, path: string) => {
+    const k = `${head}:${path}`; if (!texts.has(k)) { let t: string | null = null; try { t = git(c.repo, ["show", k]); } catch { /* it isn't in that version */ } texts.set(k, t); }
+    return texts.get(k)!;
   };
   const out = pieces.map((p): Status => {
     const us = c.units.filter((u) => p.units.includes(u.id)), got = us.map((u) => ok.get(es.get(u.id)!.print)).filter((a) => a !== undefined);
@@ -167,13 +189,14 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     const asks = (got.some((a) => a.asks !== undefined) ? got : read.filter((a) => a.when === read.at(-1)!.when)).filter((a) => a.asks !== undefined);
     const asked = asks.length ? { asked: { by: [...new Set(asks.map((a) => a.by))].join(", "), said: [...new Set(asks.map((a) => a.asks!))].filter(Boolean) } } : {};
     if (got.length < us.length) {
-      const unread = us.filter(isOpen).map(fresh), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].some((x) => fromBase.has(x));
+      const unread = fresh(us.filter(isOpen)), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].some((x) => fromBase.has(x));
       if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, base, afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
       return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
     }
     // The edits are identical. Now see whether code they rely on moved underneath them.
     const mine = new Set(us.map((u) => u.path)), moved = new Set<string>();
-    for (const head of new Set(got.map((a) => a.head))) {
+    const heads = [...new Set(got.map((a) => a.head))];
+    for (const head of heads) {
       if (!since.has(head)) since.set(head, changedPaths(c, head));
       const paths = since.get(head);
       if (!paths) return { state: "recheck", notes: ["the approved version is no longer available to compare with"], fresh: [] };
@@ -181,7 +204,9 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     }
     const own = [...mine].filter((x) => moved.has(x)), others = [...moved].filter((x) => !mine.has(x)), used = new Set<string>();
     const links = follow(mine, others); for (const x of links.used.keys()) used.add(x);
-    for (const path of mine) for (const hit of reliesOn(path, others, contents)) used.add(hit);
+    for (const path of mine) for (const hit of [...reliesOn(path, others, contents), ...named(path, contents.get(path) ?? "", others)]) used.add(hit);
+    // A change to nothing but comments or layout can't affect the code that uses it.
+    for (const path of used) if (heads.every((head) => sameProgram(path, text(head, path), text(c.head, path)))) used.delete(path);
     const name = (x: string) => { const via = links.used.get(x); return code([x]) + (via ? ` (through ${code([via])})` : ""); };
     const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${[...used].map(name).join(", ")}, which changed`] : []), ...(used.size ? [] : links.unsure.map((x) => `${x}, so Tranche can't tell if what it needs changed`))];
     const because = [...own, ...used];
@@ -206,7 +231,7 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it, or in what it directly uses, changed since.`, ""];
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
-  const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n").map(visible), cut = text.length > max;
+  const text = s.fresh.map((f, i) => (f.on && s.fresh[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
   return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base ? ["Edits that only came from the base branch are left out.", ""] : []),
     ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map((x) => `\`${utf8(x).replace(/[`\n]/g, "")}\``).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),
