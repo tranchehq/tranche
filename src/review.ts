@@ -231,7 +231,9 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it, or in what it directly uses, changed since.`, ""];
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
-  const text = s.fresh.map((f, i) => (f.on && s.fresh[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length > max;
+  // An edit that's the same as before has nothing to show, unless that's all there is.
+  const news = s.fresh.filter((f) => f.lines || f.unit.kind !== "edit"), listed = news.length ? news : s.fresh;
+  const text = listed.map((f, i) => (f.on && listed[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
   return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base ? ["Edits that only came from the base branch are left out.", ""] : []),
     ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map((x) => `\`${utf8(x).replace(/[`\n]/g, "")}\``).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),
