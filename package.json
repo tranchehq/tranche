@@ -1,7 +1,6 @@
 {
   "name": "tranche-cli",
   "version": "0.1.0",
-  "private": true,
   "description": "Review big AI-written pull requests piece by piece, then re-review only what changed",
   "type": "module",
   "bin": {
@@ -29,5 +28,15 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tranchehq/tranche.git"
-  }
+  },
+  "homepage": "https://tranchehq.github.io",
+  "bugs": "https://github.com/tranchehq/tranche/issues",
+  "keywords": [
+    "code-review",
+    "pull-request",
+    "github",
+    "ai",
+    "claude",
+    "cli"
+  ]
 }
