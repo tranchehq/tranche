@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { factsFor, resolve } from "./check.ts";
 import { git, latin1, utf8, visible } from "./git.ts";
 import { reliesOn } from "./langs.ts";
+import { linker } from "./links.ts";
 import { ADDED, type Piece } from "./plan.ts";
 import { changedLines, DIFF, hunksIn, lines, type Change, type Unit } from "./units.ts";
 
@@ -122,7 +122,7 @@ function changedPaths(c: Change, old: string): string[] | null {
 
 export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; gone: string[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
-  const facts = factsFor(contents), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
+  const follow = linker(c.repo, c.head), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
   const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Set<string>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, { at: number; text: string }[]> | null>();
   const hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, from, to]));
   /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
@@ -180,12 +180,10 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       paths.forEach((x) => moved.add(x));
     }
     const own = [...mine].filter((x) => moved.has(x)), others = [...moved].filter((x) => !mine.has(x)), used = new Set<string>();
-    for (const path of mine) for (const [level, mod, name] of facts.get(path)?.imports ?? []) {
-      const sub = path.endsWith(".py") && name ? resolve(path, level, mod ? `${mod}.${name}` : name, others) : undefined, hit = sub ?? resolve(path, level, mod, others);
-      if (hit) used.add(hit);
-    }
+    const links = follow(mine, others); for (const x of links.used.keys()) used.add(x);
     for (const path of mine) for (const hit of reliesOn(path, others, contents)) used.add(hit);
-    const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${code(used)}, which changed`] : [])];
+    const name = (x: string) => { const via = links.used.get(x); return code([x]) + (via ? ` (through ${code([via])})` : ""); };
+    const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${[...used].map(name).join(", ")}, which changed`] : []), ...(used.size ? [] : links.unsure.map((x) => `${x}, so Tranche can't tell if what it needs changed`))];
     const because = [...own, ...used];
     if (asks.length) return { state: "waiting", notes, fresh: [], because, ...asked };
     const over = [...new Set(got.map((a) => a.over).filter(Boolean))];
@@ -205,7 +203,7 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   const said = s.asked?.said.flatMap((x) => [`> ${clean(x.replace(/\s+/g, " "))}`, ""]) ?? [], who = clean(s.asked?.by ?? "");
   const see = s.see?.length ? ` The new lines are shown in piece${s.see.length > 1 ? "s" : ""} ${s.see.join(", ").replace(/, (\d+)$/, " and $1")}, so check whether they affect this one.` : "";
   if (s.state === "unreviewed") return ["⚪ **Not reviewed yet**", ""];
-  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it changed since.`, ""];
+  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it, or in what it directly uses, changed since.`, ""];
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
   const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n").map(visible), cut = text.length > max;

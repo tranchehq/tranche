@@ -39,6 +39,12 @@ tranche where                    which AI your code is sent to, and what was sen
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
 Only share and watch post anything to GitHub.`;
+const COMMANDS = ["show", "approve", "changes", "fix", "share", "watch", "where"];
+/** One slip apart: a letter missing, added, wrong or swapped with the next. */
+const close = (a: string, b: string) => {
+  let i = 0, j = 0; while (i < a.length && a[i] === b[i]) i++; while (j < Math.min(a.length, b.length) - i && a.at(-1 - j) === b.at(-1 - j)) j++;
+  const x = a.slice(i, a.length - j), y = b.slice(i, b.length - j); return (x.length <= 1 && y.length <= 1) || (x.length === 2 && y === x[1] + x[0]);
+};
 const log = (s: string) => console.error("  " + s);
 /** Approvals live here, on this machine only. */
 const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g, "_") + ".json");
@@ -145,6 +151,9 @@ async function main() {
     if (v.fix && doing === "changes" && !v.note?.trim()) throw new Error("say what's wrong, using --note.");
     const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined);
     save(file, marked);
+    // The mark is for the version that was read, so say so if there's a newer one.
+    let latest = ""; try { latest = link ? gh([`repos/${parsePr(link)[1]}/${parsePr(link)[2]}/pulls/${parsePr(link)[3]}`, "--jq", ".head.sha"]) : git(where, ["rev-parse", `${v.head}^{commit}`]).trim(); } catch { /* offline, or the branch is gone */ }
+    if (/^[0-9a-f]{40}$/.test(latest) && latest !== saved.head) log(`⚠️ There are newer commits (${latest.slice(0, 8)}). This marks the version you split, ${saved.head.slice(0, 8)}. To see what's new: tranche ${again}`);
     if (doing === "changes" && v.fix) return fix(where, marked, link, name, title, numbers, to, again);
     return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
@@ -152,6 +161,10 @@ async function main() {
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
   if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to, !!v.deep);
   if (positionals[0] === "github-action") return actionMain();
+  if (/^[a-z][a-z-]*$/i.test(positionals[0] ?? "")) {
+    const near = COMMANDS.find((c) => close(c, positionals[0].toLowerCase()));
+    throw new Error(`there's no command "${positionals[0]}".${near ? ` Did you mean: tranche ${near}` : " To see them all: tranche --help"}`);
+  }
   if (positionals[0]) parsePr(positionals[0]);
   need(positionals[0] ? ["git", "gh"] : ["git"]);
   const t0 = Date.now();

@@ -85,8 +85,8 @@ tranche https://github.com/owner/repo/pull/123
 
 | Mark | What it means |
 | --- | --- |
-| ✅ Still approved | The piece, its files and the files it directly imports are unchanged |
-| 🟠 Check again | The piece is the same, but code connected to it changed |
+| ✅ Still approved | The piece, its files and what they directly import are unchanged, even through index files and `@/` paths |
+| 🟠 Check again | The piece is the same, but code connected to it changed, or Tranche couldn't follow one of its links |
 | 🔁 Changed | You only see what differs from the version you last read |
 | 🔴 Needs changes | You asked for changes, and it hasn't changed yet |
 | ⚪ Not reviewed yet | You haven't approved it or asked for changes |
@@ -127,7 +127,7 @@ An AI suggests the split and writes the notes on what to check. Ordinary code do
 - The notes on what to check can point to a real bug, but they can also be wrong or miss one. Read the code too.
 - On your own computer, approvals are only visible to you. On GitHub, your whole team sees them.
 - It can split code in any language. Checking that pieces work in order covers Python, JavaScript, TypeScript, Go, Rust, Java, C#, C/C++, PHP and Ruby. [What each check covers](docs/how-it-works.md#languages).
-- It follows direct links between files, not indirect ones.
+- It follows what a file imports, but not what those files use in turn.
 - It doesn't run the project's tests unless you ask it to.
 - Some pieces are still big, usually because of one large test file.
 
