@@ -16,7 +16,7 @@ const whole = (c: ReturnType<typeof change>, sent: string) => { const of = (p: s
 test("a fix is made on a copy, and anything outside the piece is named", async () => {
   const c = change({ "a.txt": body("a").join(""), "b.txt": body("b").join("") }, { "a.txt": put("a", 5, "new a\n"), "b.txt": put("b", 5, "new b\n") }), w = whole(c, "a.txt");
   const go = (edit: (dir: string) => void) => runFix(c.repo, c.head, "p", "Address review: x\n", async (_, dir) => { edit(dir); return "done\x1b[2J"; });
-  const good = await go((d) => writeFileSync(join(d, "a.txt"), put("a", 5, "fixed a\n"))); assert.equal(good.said, "done[2J", "no control codes reach the terminal");
+  const good = await go((d) => writeFileSync(join(d, "a.txt"), put("a", 5, "fixed a\n"))); assert.equal(good.said, "done\u241b[2J", "no control codes reach the terminal");
   assert.deepEqual(outside(c.repo, c.head, good.commit!, w), []); assert.equal(git(c.repo, ["rev-parse", `${good.commit}^`]).trim(), c.head); assert.match(readFileSync(join(c.repo, "a.txt"), "utf8"), /new a/, "the real files haven't changed"); assert.equal(git(c.repo, ["status", "--porcelain"]), "");
   const wide = await go((d) => { writeFileSync(join(d, "a.txt"), put("a", 5, "fixed a\n").replace("a30\n", "sneaky\n")); writeFileSync(join(d, "b.txt"), put("b", 5, "other b\n")); writeFileSync(join(d, "c.txt"), "c\n"); });
   assert.deepEqual(outside(c.repo, c.head, wide.commit!, w).sort(), ["`a.txt`: line 31", "`b.txt`: line 6, in piece 2, which you approved", "`c.txt`: a new file"]);

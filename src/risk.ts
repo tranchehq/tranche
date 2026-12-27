@@ -8,7 +8,7 @@ export type Config = { careful?: string[] };
 const CAREFUL = ["(^|/)migrations/", "\\.sql$", "(^|[/_.-])(auth|oauth|authentication|permissions?|billing|payments?|security|secrets?|crypto|encryption)([/_.-]|$)"];
 const TEST = /(^|\/)(tests?|__tests__|fixtures|testutils)\/|\.(test|spec)\.|(^|\/)test[-_]|_test\.go$/;
 export const isTest = (path: string) => TEST.test(path);
-const DOC = /(^|\/)(docs\/.*\.(md|rst|txt)|(README|CHANGELOG|CONTRIBUTING)(\.(md|rst|txt|adoc))?)$/i;
+const DOC = /(^|\/)(docs\/.*\.(md|rst)|(README|CHANGELOG|CONTRIBUTING)(\.(md|rst|txt|adoc))?)$/i;
 
 // A workflow edit is sensitive when the workflow can publish or write, or when the edit itself adds access or outside code.
 const WORKFLOW = /^\.github\/(workflows|actions)\//;
@@ -39,12 +39,14 @@ export type Facts = { units: Unit[]; generated: Map<string, Generated>; cfg?: Co
 export function judge(before: Step, after: Step, ai: { risk: string; reason: string }, { units, generated, cfg = {} }: Facts): { level: Level; why: string } {
   const files = [...after.contents].filter(([p, s]) => before.contents.get(p) !== s).map(([p]) => p);
   const inert = (p: string) => DOC.test(p) || sameProgram(p, before.contents.get(p) ?? null, after.contents.get(p) ?? null);
-  if (files.length && files.every(inert)) return { level: "cleared", why: "Proven: only comments, formatting or docs changed" };
+  // A run permission, link or submodule can change without the text changing, so nothing is proven then.
+  const plain = files.length > 0 && !units.some((u) => u.special);
+  if (plain && files.every(inert)) return { level: "cleared", why: "Proven: only comments, formatting or docs changed" };
   const rules = [...CAREFUL, ...(cfg.careful ?? [])].map((r) => new RegExp(r, "i"));
   const hit = files.find((p) => !TEST.test(p) && !inert(p) && rules.some((r) => r.test(p)));
-  if (hit) return { level: "careful", why: `Touches a sensitive path: ${hit}. ${ai.reason}` };
+  if (hit) return { level: "careful", why: `Touches a sensitive path: ${utf8(hit)}. ${ai.reason}` };
   if (ai.risk === "high") return { level: "careful", why: ai.reason };
-  if (files.length && files.every((p) => DOC.test(p) || sameButDocs(p, before.contents.get(p) ?? null, after.contents.get(p) ?? null))) return { level: "quick", why: `Proven: no code changed, only comments and documentation. ${ai.reason}` };
+  if (plain && files.every((p) => DOC.test(p) || sameButDocs(p, before.contents.get(p) ?? null, after.contents.get(p) ?? null))) return { level: "quick", why: `Proven: no code changed, only comments and documentation. ${ai.reason}` };
   const writes = (p: string) => [before, after].some((s) => {
     const src = s.contents.get(p);
     return src != null && (CAN_WRITE.test(src) || (LIVE.test(p) && !/^permissions:/m.test(src)));
@@ -57,13 +59,13 @@ export function judge(before: Step, after: Step, ai: { risk: string; reason: str
     const edits = changed(u.kind === "renamed" && !LIVE.test(u.oldPath!) ? now.split("\n").map((l) => "+" + l).join("\n") : u.text, ran);
     return edits.length && (writes(u.path) || edits.some((l) => POWER.test(l) || inRun(l, ran)));
   });
-  if (power) return { level: "careful", why: `${power.path} can write, publish or use secrets, or this changes what it runs. ${ai.reason}` };
+  if (power) return { level: "careful", why: `${utf8(power.path)} can write, publish or use secrets, or this changes what it runs. ${ai.reason}` };
   // Lockfiles are written by a tool but decide which outside code runs, so they never get a quick look.
-  if (files.length && files.every((p) => generated.has(p) && generated.get(p) !== "lockfile")) return { level: "quick", why: "Only generated files. Regenerate them to confirm" };
-  if (files.length && files.every((p) => TEST.test(p) || generated.get(p) === "snapshot") && units.every((u) => !u.removed)) return { level: "quick", why: "Only adds tests, no production code" };
+  if (plain && files.every((p) => generated.has(p) && generated.get(p) !== "lockfile")) return { level: "quick", why: "Only generated files. Regenerate them to confirm" };
+  if (plain && files.every((p) => TEST.test(p) || generated.get(p) === "snapshot") && units.every((u) => !u.removed)) return { level: "quick", why: "Only adds tests, no production code" };
   const mv = movedLines(units);
   // Binary, mode and rename-only changes have no lines for `movedLines` to count.
-  if (mv.lines && !mv.rest && units.every((u) => u.kind !== "file" && u.text !== "(no text diff)")) return { level: "quick", why: `All ${mv.lines} lines were moved without edits; only imports changed around them. ${ai.reason}` };
+  if (plain && mv.lines && !mv.rest && units.every((u) => u.kind !== "file" && u.text !== "(no text diff)")) return { level: "quick", why: `All ${mv.lines} lines were moved without edits; only imports changed around them. ${ai.reason}` };
   return { level: "normal", why: ai.reason };
 }
 

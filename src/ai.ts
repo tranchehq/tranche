@@ -44,7 +44,7 @@ const run = (cmd: string, args: string[], prompt: string) => new Promise<{ out: 
   const p = withInput(noMentions(prompt), (stdin) => spawn(bin, [...before, ...args], { cwd, timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
   let out = "", err = "";
   p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d));
-  p.on("error", (e) => { end(); fail(e); }); p.on("close", () => { end(); ok({ out, err }); });
+  p.on("error", (e) => { end(); fail(e); }); p.on("close", (_, killed) => { end(); if (killed) fail(new Error(`${cmd} was stopped because it took more than 5 minutes. Try again, or use a smaller PR.`)); else ok({ out, err }); });
 });
 
 async function claude({ model }: Choice, prompt: string, schema: Schema): Promise<unknown> {

@@ -7,6 +7,7 @@ export type Unit = {
   id: string; path: string; added: number; removed: number;
   kind: "edit" | "new" | "deleted" | "renamed" | "file";
   oldPath?: string; text: string; context?: string;
+  /** More than text changed: a run permission, a link or a submodule. */ special?: boolean;
   /** Edits only: replace `oldCount` base lines at `oldStart` with head lines at `newStart`. */
   oldStart: number; oldCount: number; newStart: number; newCount: number;
 };
@@ -15,6 +16,16 @@ export type Change = { repo: string; base: string; head: string; files: FileChan
 
 /** Lines keep their terminator, so joining them gives back the exact bytes. */
 export const lines = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
+/** The hunks of a diff. Only a line feed ends a line: a carriage return is part of it, as in files from Windows. */
+export const hunksIn = (diff: string) => [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@([^\n]*)\n((?:[-+\\][^\n]*\n?)*)/gm)];
+/** Added and removed lines in a piece of a diff. */
+export const changedLines = (text: string) => text.split("\n").filter((l) => /^[-+]/.test(l)).length;
+export const DIFF = ["-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv"];
+
+const LINK = "120000", MODULE = "160000";
+/** What a file held before the PR. A submodule has no text of its own. */
+export const before = (c: Change, f: FileChange) => (f.oldMode === MODULE ? null : c.blob(f.oldSha));
 
 export function readChange(repo: string, base: string, head: string): Change {
   const files: FileChange[] = [];
@@ -32,14 +43,14 @@ export function readChange(repo: string, base: string, head: string): Change {
   };
   const units: Unit[] = [];
   for (const f of files) {
-    const submodule = [f.oldMode, f.newMode].includes("160000");
+    const submodule = [f.oldMode, f.newMode].includes(MODULE);
     const paths = f.oldPath ? [f.oldPath, f.path] : [f.path];
-    const diff = git(repo, ["diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", base, head, "--", ...paths.map((p) => `:(literal)${p}`)]);
-    const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)\n((?:[-+\\].*\n?)*)/gm)];
+    const diff = git(repo, ["diff", ...DIFF, "-M", base, head, "--", ...paths.map((p) => `:(literal)${p}`)]);
+    const hunks = hunksIn(diff), special = [LINK, MODULE].includes(f.newMode) || (/[MRT]/.test(f.status) && f.oldMode !== f.newMode);
     const push = (kind: Unit["kind"], hs: typeof hunks) => {
       const n = (s: string | undefined) => (s === undefined ? 1 : +s);
       units.push({
-        id: `u${units.length + 1}`, path: f.path, oldPath: f.oldPath, kind,
+        id: `u${units.length + 1}`, path: f.path, oldPath: f.oldPath, kind, ...(special ? { special } : {}),
         added: hs.reduce((a, h) => a + n(h[4]), 0), removed: hs.reduce((a, h) => a + n(h[2]), 0),
         text: utf8(hs.map((h) => h[6]).join("...\n")) || "(no text diff)", context: utf8(hs[0]?.[5] ?? "").trim() || undefined,
         oldStart: +(hs[0]?.[1] ?? 0), oldCount: n(hs[0]?.[2]), newStart: +(hs[0]?.[3] ?? 0), newCount: n(hs[0]?.[4]),
@@ -72,8 +83,8 @@ export function buildStep(c: Change, ids: Set<string>): Step {
   const gone = "0 " + "0".repeat(40) + "\t";
   for (const f of c.files) {
     const mine = c.units.filter((u) => u.path === f.path), chosen = mine.filter((u) => ids.has(u.id));
-    if (f.oldPath && f.status === "R") contents.set(f.oldPath, chosen.length ? null : c.blob(f.oldSha));
-    if (!chosen.length) { contents.set(f.path, f.status === "M" || f.status === "D" || f.status === "T" ? c.blob(f.oldSha) : null); continue; }
+    if (f.oldPath && f.status === "R") contents.set(f.oldPath, chosen.length ? null : before(c, f));
+    if (!chosen.length) { contents.set(f.path, f.status === "M" || f.status === "D" || f.status === "T" ? before(c, f) : null); continue; }
     if (f.status === "R") index.push(gone + f.oldPath);
     if (f.status === "D") { index.push(gone + f.path); contents.set(f.path, null); continue; }
     if (mine[0].kind === "edit") {
@@ -81,7 +92,7 @@ export function buildStep(c: Change, ids: Set<string>): Step {
       contents.set(f.path, text);
       index.push(`${f.newMode} ${git(c.repo, ["hash-object", "-w", "--stdin"], text).trim()}\t${f.path}`);
     } else {
-      contents.set(f.path, f.newMode === "160000" ? null : c.blob(f.newSha));
+      contents.set(f.path, f.newMode === MODULE ? null : c.blob(f.newSha));
       index.push(`${f.newMode} ${f.newSha}\t${f.path}`);
     }
   }

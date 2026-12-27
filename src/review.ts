@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { factsFor, resolve } from "./check.ts";
-import { git, latin1, utf8 } from "./git.ts";
+import { git, latin1, utf8, visible } from "./git.ts";
 import { reliesOn } from "./langs.ts";
 import { ADDED, type Piece } from "./plan.ts";
-import { lines, type Change, type Unit } from "./units.ts";
+import { changedLines, DIFF, hunksIn, lines, type Change, type Unit } from "./units.ts";
 
 /** One edit as a reviewer saw it. `print` changes if the edit or the code right around it changes. */
 type Edit = { print: string; path: string; at: number; blob: string; /** How many edits the file had. */ of: number };
@@ -24,7 +24,7 @@ type SavedPiece = Omit<Piece, "units"> & { edits: Edit[] };
 export type Review = { head: string; pieces: SavedPiece[]; approvals: Mark[]; commits?: string[]; title?: string };
 
 export const load = (file: string): Review | undefined => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined);
-export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(r, null, 1)); }
+export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file + ".new", JSON.stringify(r, null, 1)); renameSync(file + ".new", file); }
 
 /** Fingerprints ignore line numbers, so they survive rebases and edits elsewhere in the file. */
 export function edits(c: Change): Map<string, Edit> {
@@ -89,7 +89,7 @@ export function regroup(c: Change, r: Review): Piece[] {
 
 /** A change with the three lines above and below it, so it can be read where it stands. */
 function around(hunk: string, file: string[], from: number, count: number): string {
-  const first = count ? from - 1 : from, show = (ls: string[]) => ls.map((l) => " " + (l.endsWith("\n") ? l : l + "\n")).join(""), [, head, body] = hunk.match(/^(@@.*\n)?([\s\S]*)$/)!;
+  const first = count ? from - 1 : from, show = (ls: string[]) => ls.map((l) => " " + (l.endsWith("\n") ? l : l + "\n")).join(""), [, head, body] = hunk.match(/^(@@[^\n]*\n)?([\s\S]*)$/)!;
   return (head ?? "") + show(file.slice(Math.max(0, first - 3), first)) + (body.endsWith("\n") ? body : body + "\n") + show(file.slice(first + count, first + count + 3));
 }
 
@@ -122,10 +122,10 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
   const facts = factsFor(contents), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
   const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Set<string>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, { at: number; text: string }[]> | null>();
-  const HUNKS = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@.*\n((?:[-+\\].*\n?)*)/gm, hunksOf = (from: string, to: string) => [...git(c.repo, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", from, to]).matchAll(HUNKS)];
+  const hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, from, to]));
   /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
   const baseEdits = (path: string, head: string): string[] => {
-    try { const was = git(c.repo, ["merge-base", head, c.base]).trim(); return was === c.base ? [] : hunksOf(`${was}:${path}`, `${c.base}:${path}`).map((h) => h[3]); } catch { return []; }
+    try { const was = git(c.repo, ["merge-base", head, c.base]).trim(); return was === c.base ? [] : hunksOf(`${was}:${path}`, `${c.base}:${path}`).map((h) => h[6]); } catch { return []; }
   };
   /** What differs from the last version of a file that was read completely, shared out among its unread edits. Null if there was none. */
   const compare = (path: string): Map<string, { at: number; text: string }[]> | null => {
@@ -135,14 +135,14 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last.head), parts = new Map<string, { at: number; text: string }[]>(open.map((u) => [u.id, []])), now = lines(c.blob(es.get(open[0].id)!.blob));
       if (!hunks.length && last.blob !== es.get(open[0].id)!.blob) return null;
       for (const h of hunks) {
-        const count = +(h[2] ?? 1), from = +h[1], to = from + Math.max(0, +(h[2] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
+        const count = +(h[4] ?? 1), from = +h[3], to = from + Math.max(0, +(h[4] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
         // Merging or rebasing brings in edits the PR didn't make. Leave out the ones that match exactly and touch none of the PR's lines.
-        const same = theirs.indexOf(h[3]);
+        const same = theirs.indexOf(h[6]);
         if (same >= 0 && !c.units.some((u) => u.path === path && gap(u) === 0)) { theirs.splice(same, 1); fromBase.add(path); continue; }
         parts.get(open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id)!.push({ at: Math.max(1, from), text: around(h[0], now, from, count) });
       }
       // When a push throws out much of what was read, the edits that are left can be quicker to read than what changed.
-      const differs = [...parts.values()].flat().reduce((a, h) => a + (h.text.match(/^[-+]/gm) ?? []).length, 0);
+      const differs = [...parts.values()].flat().reduce((a, h) => a + changedLines(h.text), 0);
       if (differs > open.reduce((a, u) => a + u.added + u.removed, 0)) { afresh.add(path); return null; }
       return parts;
     } catch { return null; }
@@ -155,7 +155,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       return { unit, at: Math.max(1, unit.newStart), text: unit.kind === "edit" ? utf8(text) : text, lines: unit.added + unit.removed };
     }
     const text = hunks.map((h) => h.text).join("");
-    return { unit, at: hunks[0]?.at ?? unit.newStart, text: utf8(text) || "(this edit is the same; the code right around it changed)", lines: (text.match(/^[-+]/gm) ?? []).length };
+    return { unit, at: hunks[0]?.at ?? unit.newStart, text: utf8(text) || "(this edit is the same; the code right around it changed)", lines: changedLines(text) };
   };
   const out = pieces.map((p): Status => {
     const us = c.units.filter((u) => p.units.includes(u.id)), got = us.map((u) => ok.get(es.get(u.id)!.print)).filter((a) => a !== undefined);
@@ -206,7 +206,7 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it changed since.`, ""];
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
-  const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n"), cut = text.length > max;
+  const text = s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text.trimEnd()}`).join("\n\n").split("\n").map(visible), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
   return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base ? ["Edits that only came from the base branch are left out.", ""] : []),
     ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map((x) => `\`${utf8(x).replace(/[`\n]/g, "")}\``).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),

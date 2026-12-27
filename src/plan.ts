@@ -1,5 +1,6 @@
 import { askAi, type Schema } from "./ai.ts";
 import type { Choice } from "./choice.ts";
+import { utf8 } from "./git.ts";
 import { problems } from "./check.ts";
 import { movedLines, type Generated } from "./kinds.ts";
 import { gapFinder, prepare } from "./langs.ts";
@@ -38,9 +39,12 @@ Title: ${title}
 
 ${pieces.map((p) => [`=== Piece ${p.number}: ${p.title}`, `Earlier advice, which may be out of date: ${p.before}`, ...p.asked.map((a) => `The reviewer asked for: ${a}`), "--- New since the reviewer read it", p.fresh, "--- The whole piece as it is now", ...p.units.map((u) => show(u, generated.get(u.path)))].join("\n")).join("\n\n")}`;
 
+/** How much of one edit the AI is given. */
+const SHOWN = 260;
+export const shortened = (u: Unit) => u.text.split("\n").length > SHOWN;
 const show = (u: Unit, gen?: Generated) => {
-  const body = u.text.split("\n"), max = gen ? 12 : 260, cut = body.length > max ? [...body.slice(0, max), `... ${body.length - max} more lines`] : body;
-  return `[${u.id}] ${gen ? `(${gen}) ` : ""}${u.kind} ${u.oldPath ? u.oldPath + " -> " : ""}${u.path} (+${u.added} -${u.removed})${u.context ? ` in: ${u.context}` : ""}\n${cut.join("\n")}`;
+  const body = u.text.split("\n"), max = gen ? 12 : SHOWN, cut = body.length > max ? [...body.slice(0, max), `... ${body.length - max} more lines`] : body;
+  return `[${u.id}] ${gen ? `(${gen}) ` : ""}${u.kind} ${u.oldPath ? utf8(u.oldPath) + " -> " : ""}${utf8(u.path)} (+${u.added} -${u.removed})${u.context ? ` in: ${u.context}` : ""}\n${cut.join("\n")}`;
 };
 
 const LIMIT = 300;

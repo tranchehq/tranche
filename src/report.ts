@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LABEL, type Choice } from "./choice.ts";
 import { basicCheckLines } from "./check.ts";
-import { git, latin1, utf8 } from "./git.ts";
+import { git, latin1, utf8, visible } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
-import { ADDED, advicePrompt, askFor, makePlan, settle, type Advise, type Ask } from "./plan.ts";
+import { ADDED, advicePrompt, askFor, makePlan, settle, shortened, type Advise, type Ask } from "./plan.ts";
 import { advised, describe, edits, outdated, regroup, statuses, unadvised, unread, UNRATED, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
-import { readChange } from "./units.ts";
+import { before as was, readChange } from "./units.ts";
 import { tool } from "./tools.ts";
 
 export type Source = { repo: string; base: string; head: string; title: string; label: string; /** What is compared, when there's no PR link. */ from?: string; /** Branches from earlier versions, which this one replaces. */ replaces?: RegExp };
@@ -39,6 +39,11 @@ export function fetchPr(url: string): Source {
     git(repo, ["remote", "add", "origin", `https://github.com/${slug}`]);
   }
   git(repo, ["fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", base, pr.head]);
+  // The files come one by one if left to Git. Asking for all of them at once is much faster, and it's fine if that fails.
+  try {
+    const want = new Set(git(repo, ["diff", "--raw", "--no-abbrev", "--no-renames", base, pr.head]).split("\n").flatMap((l) => { const [a, b, x, y] = l.split(" "); return [...(a === ":160000" ? [] : [x]), ...(b === "160000" ? [] : [y])]; }).filter((s) => s && !/^0+$/.test(s)));
+    if (want.size) git(repo, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "origin"], [...want].join("\n") + "\n");
+  } catch { /* Git gets them one by one */ }
   return { repo, base, head: pr.head as string, title: pr.title as string, label: `${name}-${num}` };
 }
 
@@ -95,7 +100,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   let rules = "";
   for (const p of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) { try { rules = utf8(git(c.repo, ["show", `${c.base}:${p}`])); break; } catch { /* try the next place */ } }
 
-  const empty = { tree: "", contents: new Map(c.files.flatMap((f): [string, string | null][] => [[f.path, f.status === "A" || f.status === "R" || f.status === "C" ? null : c.blob(f.oldSha)], ...(f.status === "R" ? [[f.oldPath!, c.blob(f.oldSha)] as [string, string]] : [])])) };
+  const empty = { tree: "", contents: new Map(c.files.flatMap((f): [string, string | null][] => [[f.path, f.status === "A" || f.status === "R" || f.status === "C" ? null : was(c, f)], ...(f.status === "R" ? [[f.oldPath!, was(c, f)] as [string, string | null]] : [])])) };
   let parent = c.base;
   const here = `tranche/${src.label}/`;
   tidy(c.repo, here, plan.pieces.length, src.replaces);
@@ -110,7 +115,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     const branch = `${here}${i + 1}`;
     git(c.repo, ["update-ref", `refs/heads/${branch}`, parent]);
     const tally = new Map<string, number>();
-    for (const u of us) for (const o of owners(rules, u.path)) tally.set(o, (tally.get(o) ?? 0) + u.added + u.removed);
+    for (const u of us) for (const o of owners(rules, utf8(u.path))) tally.set(o, (tally.get(o) ?? 0) + u.added + u.removed);
     let check: string | undefined;
     if (check_) {
       const dir = join(mkdtempSync(join(tmpdir(), "tranche-")), "step");
@@ -126,7 +131,8 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     return s === "changed" ? `**${unread(r.review!)} new line${unread(r.review!) === 1 ? "" : "s"} to read**, ${whole} in the piece` : s === "approved" || s === "waiting" || s === "recheck" ? `nothing new in it, ${whole} in the piece` : `**${whole} to review**`;
   };
   const show = `tranche show ${url ?? src.from ?? ""}`.trim();
-  const md = [
+  const cutShort = c.units.filter((u) => !generated.has(u.path) && shortened(u)).length;
+  const md = visible([
     `# ${src.title}`, "", `${url ?? src.from ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...(review ? reviewSummary(review) : []),
     ...(also.size ? [`⚠️ You sent back piece${backs.length > 1 ? "s" : ""} ${backs.map((i) => i + 1).join(", ")}, but piece${also.size > 1 ? "s" : ""} ${[...also].sort((a, b) => a - b).join(", ")} changed since then too.`, ""] : []),
@@ -134,13 +140,14 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
       ...(r.review && r.review.state !== "changed" ? describe(r.review) : []), r.purpose, "",
-      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- \`${p}\``), "", `See the code: \`${show} ${i + 1}\``, "",
+      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- \`${utf8(p)}\``), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,
     ...basicCheckLines(c.files.map((f) => f.path), plan.steps.at(-1)!.contents),
+    ...(cutShort ? [`- ⚠️ The AI only saw the start of ${cutShort} long edit${cutShort > 1 ? "s" : ""}, so check the rest without its help.`] : []),
     check_ ? `- ${rows.every((r) => r.check === "passed") ? "✅" : "❌"} \`${check_}\` on every step.` : "- ⚪ The project's own tests were not run.",
     ...(plan.merged ? [`- ⚠️ ${plan.merged} pair${plan.merged > 1 ? "s" : ""} of pieces could not stand alone and were joined.`] : []), "",
-  ].join("\n");
+  ].join("\n"));
   return { c, plan, rows, review, md, all, headTree };
 }
