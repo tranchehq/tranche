@@ -47,8 +47,10 @@ const fs = require("fs"); let s = ""; process.stdin.on("data", (d) => (s += d)).
   mkdirSync(repo); git("init", "-qb", "main"); git("config", "user.name", "Sam"); git("config", "user.email", "s@example.com");
   const save = (a: string, b: string) => { writeFileSync(join(repo, "a.txt"), a); writeFileSync(join(repo, "b.txt"), b); git("add", "-A"); git("commit", "-qm", "Add x"); };
   save("a\n", "b\n"); git("checkout", "-qb", "feat/x"); save("a2\n", "b2\n"); const X = "main..feat/x";
-  T({}, X); assert.match(T({}, "fix", X).all, /Nothing is waiting for changes/); T({}, "approve", X, "1");
-  assert.match(T({}, "changes", X, "2", "--fix").all, /say what's wrong/); T({}, "changes", X, "2", "--note", "breaks @home");
+  T({}, X); assert.match(T({}, "fix", X).all, /Nothing is waiting for changes/);
+  const ok = (r: { status: number | null; stderr: string }) => { assert.equal(r.status, 0, r.stderr); assert.equal(r.stderr, "", "nothing runs after the decision is saved"); };
+  ok(T({}, "approve", X, "1"));
+  assert.match(T({}, "changes", X, "2", "--fix").all, /say what's wrong/); ok(T({}, "changes", X, "2", "--note", "breaks @home"));
   const told = T({}, "fix", X); assert.match(told.stdout, /"Add x"[\s\S]*1\. breaks @home[\s\S]*`b\.txt`: line 1/); assert.match(told.stderr, /--run/); assert.match(T({}, "fix", X, "1").all, /isn't waiting/); assert.match(T({ TRANCHE_AI: "copilot" }, "fix", X, "--run").all, /only Claude/);
   const wide = T({ WIDE: "1" }, "fix", X, "--run"); assert.match(wide.stdout, /`a\.txt`: line 1, in piece 1, which you approved/); assert.match(readFileSync(join(dir, "asked"), "utf8"), /breaks \uFF20home[\s\S]*--tools Read,Edit,Write,Glob,Grep /);
   const done = T({}, "changes", X, "2", "--note", "still broken", "--fix"); assert.equal(done.status, 0, done.all); assert.match(done.stdout, /Fixed it\.[\s\S]*-b2\n\+fixed[\s\S]*only changed code in the pieces you sent back[\s\S]*git merge --ff-only tranche-fix\/feat-x-2/);
