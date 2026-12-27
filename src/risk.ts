@@ -6,7 +6,7 @@ import type { Step, Unit } from "./units.ts";
 export type Level = "cleared" | "quick" | "normal" | "careful";
 export type Config = { careful?: string[] };
 const CAREFUL = ["(^|/)migrations/", "\\.sql$", "(^|[/_.-])(auth|oauth|authentication|permissions?|billing|payments?|security|secrets?|crypto|encryption)([/_.-]|$)"];
-const TEST = /(^|\/)(tests?|__tests__|fixtures|testutils)\/|\.(test|spec)\.|(^|\/)test[-_]|_(test|spec)\.\w+$|[a-z0-9]Tests?\.(java|kt|cs|swift|scala|php)$/;
+const TEST = /(^|\/)(tests?|__tests__|fixtures|testutils)\/|\.(test|spec)\.|(^|\/)test[-_]|_(test|spec)\.\w+$|(^|\/)tests\.(rs|py)$|[a-z0-9]Tests?\.(java|kt|cs|swift|scala|php)$/;
 export const isTest = (path: string) => TEST.test(path);
 const DOC = /(^|\/)(docs\/.*\.(md|rst)|(README|CHANGELOG|CONTRIBUTING)(\.(md|rst|txt|adoc))?)$/i;
 

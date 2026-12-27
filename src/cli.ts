@@ -26,7 +26,7 @@ tranche fix <github PR link>     a message for your AI about the pieces you sent
 tranche share <github PR link>   comment the split on the PR, so your team can approve it there
 For a local branch, use main..my-branch in place of the link, or --repo <path> --base <ref> --head <branch> from another folder.
 
-tranche watch <owner/repo>       do both by itself for big PRs you open or are asked to review
+tranche watch <owner/repo>       split and share big PRs by itself, when you open them or are asked to review
 
 tranche where                    which AI your code is sent to, and what was sent
 
@@ -121,11 +121,11 @@ async function main() {
   if (["approve", "changes", "show", "fix"].includes(positionals[0])) {
     const doing = positionals[0];
     const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).flatMap((n) => n.split(",").filter(Boolean)).map(Number);
-    if (!link && !(v.repo && v.head)) throw new Error(USAGE);
+    if (!link && !(v.repo && v.head)) throw new Error(`which pull request? For example: tranche ${doing} https://github.com/owner/repo/pull/123${doing === "fix" ? "" : " 1"}`);
     const file = reviewFile(link ? prKey(link) : localKey(v.repo!, v.head!)), saved = load(file);
-    if (!saved) throw new Error("Make a report for this PR first, so there is something to approve.");
     const where = link ? repoFor(link) : v.repo!, again = link ?? (range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --base <branch> --head ${quote(v.head!)}`);
     const name = (link ? parsePr(link).slice(2).join("-") : v.head!).replace(/[^\w-]+/g, "-");
+    if (!saved) throw new Error(`split it into pieces first: tranche ${again}`);
     if (doing === "fix" || (doing === "changes" && v.fix)) {
       if (!link && git(where, ["rev-parse", `${v.head}^{commit}`]).trim() !== saved.head) throw new Error(`${v.head} has changed since the last report. Look at it again first: tranche ${again}`);
     }
@@ -148,6 +148,7 @@ async function main() {
     if (doing === "changes" && v.fix) return fix(where, marked, link, name, title, numbers, to, again);
     return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
+  if (positionals[0] === "share" && !positionals[1]) throw new Error("which pull request? For example: tranche share https://github.com/owner/repo/pull/123");
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
   if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to, !!v.deep);
   if (positionals[0] === "github-action") return actionMain();
@@ -178,4 +179,4 @@ async function main() {
   if (open.length) log(`once you've read a piece: tranche approve ${what} ${open[0]}\n  if it isn't right:         tranche changes ${what} ${open[0]} --note "what to fix"\n  (add --fix to have Claude fix it right away)`);
   log(`${plan.attempts} planning attempt(s), ${Math.round((Date.now() - t0) / 1000)}s${spent.usd ? `, about $${spent.usd.toFixed(2)} at API prices` : ""}. Saved ${file}.md; each piece is also a branch, ${rows[0].branch.replace(/\d+$/, "")}1${rows.length > 1 ? ` to ${rows.length}` : ""}, in ${resolve(c.repo)}`);
 }
-main().catch((e) => { console.error("tranche: " + (e as Error).message); process.exitCode = 1; });
+main().catch((e) => { console.error("tranche: " + (e.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? `there's no option ${e.message.match(/'(.+?)'/)?.[1] ?? "like that"}. To see them all: tranche --help` : (e as Error).message)); process.exitCode = 1; });

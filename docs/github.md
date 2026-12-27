@@ -66,7 +66,7 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 - Only people with write access can share a plan or approve, and nobody can approve their own PR.
 - An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
 - The latest decision on a piece counts. If someone approves a piece after a teammate asked for changes, the plan says so.
-- Edited comments don't count.
+- Edited comments don't count. If someone edits or deletes the comment they approved with, that approval stops counting the next time the plan updates.
 - It doesn't replace GitHub's own approval, and it doesn't block merging.
 
 ## Safety
@@ -74,7 +74,7 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 - Tranche reads the PR's changes but never runs its code. Splitting sends them to the AI you choose, including when `watch` does it.
 - It needs permission to read code and to comment on pull requests, and nothing else.
 - The plan's wording comes from whoever shared it, and the plan shows their name. Tranche checks the edits itself, so a plan can't hide any.
-- Approvals are stored inside Tranche's comment. Anyone who can edit that comment could change them.
+- Approvals are stored inside Tranche's comment. If anyone else edits it, Tranche clears the approvals the next time it runs, and says who did it. Until then, the edited comment is what people see, so comment `/tranche` to check. Someone who can change the repository's workflows could still post as the same bot.
 - PRs from forks don't update by themselves after a push. Comment `/tranche` to refresh them.
 
 `tranche.json` is read from the branch the PR merges into, so a PR can't change its own rules.

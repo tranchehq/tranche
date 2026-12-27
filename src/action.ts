@@ -7,7 +7,7 @@ import { approve, describe, snapshot, unread, type Review } from "./review.ts";
 
 /** Everything Tranche remembers about a PR. It travels inside Tranche's own comment, so there is no server. */
 type State = { review: Review; /** Who shared the split. */ by: string; /** When the current pieces were first shown. */ shown: string; /** Newest command already handled. */ last: number };
-type Comment = { id: number; body: string; created_at: string; updated_at: string; user: { login: string; type: string } | null };
+type Comment = { id: number; node_id?: string; body: string; created_at: string; updated_at: string; user: { login: string; type: string } | null };
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
 
 export const BOT = "github-actions[bot]";
@@ -85,6 +85,17 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
 
 export type Env = { api: Api; repo: string; number: number; server?: string; fetch?: (url: string) => Source; now?: () => Date; log?: (s: string) => void };
 
+/** Who last changed Tranche's comment, if it wasn't Tranche. Undefined when GitHub doesn't say. */
+async function meddler(api: Api, id: string | undefined, log: (s: string) => void): Promise<string | undefined> {
+  if (!id) return undefined;
+  try {
+    const r = await api("POST", "/graphql", { query: "query($id:ID!){node(id:$id){... on IssueComment{editor{login __typename}}}}", variables: { id } });
+    if (r.errors || !r.data?.node) throw new Error(r.errors?.[0]?.message ?? "no answer");
+    const who = r.data.node.editor;
+    return who && !(who.__typename === "Bot" && who.login === BOT.replace("[bot]", "")) ? who.login : undefined;
+  } catch (e) { log(`couldn't check who edited Tranche's comment: ${(e as Error).message}`); return undefined; }
+}
+
 /** One pass: handle new commands, compare with the latest push, and update Tranche's comment. Safe to run again. */
 export async function run({ api, repo, number, server = "https://github.com", fetch = fetchPr, now = () => new Date(), log = console.log }: Env): Promise<string> {
   const pr = await api("GET", `/repos/${repo}/pulls/${number}`), url = `${server}/${repo}/pull/${number}`;
@@ -93,11 +104,22 @@ export async function run({ api, repo, number, server = "https://github.com", fe
   for (let page = 1; ; page++) { const got: Comment[] = await api("GET", `/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`); comments.push(...got); if (got.length < 100) break; }
   // Only a comment written by this bot counts, so nobody can post their own approvals.
   const mine = comments.find((x) => x.user?.login === BOT && x.user.type === "Bot" && unpack(x.body)), old = mine && unpack(mine.body);
-  const todo = comments.filter((x) => x.id > (old?.last ?? 0) && x.user?.type === "User").flatMap((x) => { const cmd = parseCommand(x.body); return cmd ? [{ ...cmd, comment: x }] : []; });
+  const changedBy = mine && await meddler(api, mine.node_id, log);
+  let todo = comments.filter((x) => x.id > (old?.last ?? 0) && x.user?.type === "User").flatMap((x) => { const cmd = parseCommand(x.body); return cmd ? [{ ...cmd, comment: x }] : []; });
+  // Whoever edited it could also have reset which commands were handled, so old ones aren't read again.
+  if (changedBy) todo = todo.filter((x) => x.kind === "plan");
   if (!old && !todo.length) return "no plan shared yet";
 
   let review = old?.review, by = old?.by ?? "", replanned = false;
   const notes: string[] = [], who = new Map<string, boolean>();
+  if (review && changedBy) { review = { ...review, approvals: [] }; notes.push(`⚠️ ${safe(changedBy)} edited this comment, which stores the approvals. They were cleared, so please approve again.`); }
+  // Every stored decision needs the comment it came from, still there and never edited.
+  if (review) {
+    const real = (m: Review["approvals"][number]) => comments.some((x) => x.user?.type === "User" && x.user.login === m.by && x.created_at === m.when && x.updated_at === x.created_at && parseCommand(x.body)?.kind === (m.asks === undefined ? "approve" : "changes"));
+    const lost = review.approvals.filter((m) => !real(m));
+    review = { ...review, approvals: review.approvals.filter(real) };
+    for (const by of new Set(lost.map((m) => m.by))) notes.push(`⚠️ ${safe(by)}'s earlier decision no longer counts, because the comment it came from was edited or deleted.`);
+  }
   for (const { comment, ...cmd } of todo) {
     const { kind, numbers } = cmd;
     const login = comment.user!.login, react = (content: string) => api("POST", `/repos/${repo}/issues/comments/${comment.id}/reactions`, { content }).catch(() => {});
@@ -122,7 +144,7 @@ export async function run({ api, repo, number, server = "https://github.com", fe
   let cfg = {}; try { cfg = JSON.parse(utf8(git(src.repo, ["show", `${src.base}:tranche.json`]))); } catch { /* optional */ }
   const r = await analyze(src, { url, before: review, reuse: true, cfg, log });
   const next = snapshot(r.c, r.plan.pieces, review.approvals), key = (x: Review) => JSON.stringify([x.head, x.pieces.map((p) => p.edits.map((e) => e.print))]);
-  const state: State = { review: next, by, shown: old && key(old.review) === key(next) ? old.shown : now().toISOString(), last: Math.max(old?.last ?? 0, ...todo.map((t) => t.comment.id)) };
+  const state: State = { review: next, by, shown: old && !changedBy && key(old.review) === key(next) ? old.shown : now().toISOString(), last: Math.max(old?.last ?? 0, ...(changedBy ? comments : todo.map((t) => t.comment)).map((x) => x.id)) };
   const body = render(r, url, state, notes);
   if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body }); else await api("POST", `/repos/${repo}/issues/${number}/comments`, { body });
   log(`${r.rows.length} pieces, ${r.rows.filter((x) => x.review?.state === "approved").length} approved`);
@@ -134,7 +156,7 @@ export async function main() {
   if (!number) return console.log("Not a pull request, so there is nothing to do.");
   if (event.comment && !/^\s*\/tranche\b/.test(event.comment.body)) return console.log("Not a Tranche command.");
   const api: Api = async (method, path, body) => {
-    const r = await globalThis.fetch(`${env.GITHUB_API_URL}${path}`, { method, headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "tranche" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await globalThis.fetch(path === "/graphql" ? env.GITHUB_GRAPHQL_URL! : `${env.GITHUB_API_URL}${path}`, { method, headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "tranche" }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!r.ok) throw new Error(`GitHub said ${r.status} for ${method} ${path}: ${(await r.text()).slice(0, 300)}`);
     return r.status === 204 ? undefined : r.json();
   };
