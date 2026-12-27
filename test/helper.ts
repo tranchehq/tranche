@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { git } from "../src/git.ts";
@@ -28,4 +28,11 @@ export function change(before: Files, after: Files, tweak = (_: string) => {}) {
 export function verdict(before: Files, after: Files, risk = "low") {
   const c = change(before, after);
   return judge(buildStep(c, new Set()), buildStep(c, new Set(c.units.map((u) => u.id))), { risk, reason: "" }, { units: c.units, generated: generatedFiles(c) });
+}
+
+/** Puts a stand-in program in a folder. On Windows it's installed the way npm does it. */
+export function program(dir: string, name: string, js: string) {
+  const file = join(dir, process.platform === "win32" ? `${name}.cjs` : name);
+  writeFileSync(file, `#!/usr/bin/env node\n${js}`); chmodSync(file, 0o755);
+  if (process.platform === "win32") writeFileSync(join(dir, `${name}.cmd`), `@ECHO off\r\n"%~dp0\\node.exe"  "%~dp0\\${name}.cjs" %*\r\n`);
 }

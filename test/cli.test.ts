@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { program } from "./helper.ts";
 
 /** The real command on a real repo. Only Claude is replaced, by a script that puts each edit in its own piece. */
 test("a review from the first split to the last approval, on a local branch", () => {
-  const dir = mkdtempSync(join(tmpdir(), "tranche-cli-")), bin = join(dir, "claude"), repo = join(dir, "my repo");
-  writeFileSync(bin, `#!/usr/bin/env node
-let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ structured_output: s.includes("@") ? {} : s.includes("has pushed again") ? (process.env.NO_ADVICE ? {} : { advice: [{ piece: 2, risk: "high", reason: "new warning" }, { piece: 1, risk: "high", reason: "not asked for" }] }) : { pieces: [...new Set(s.match(/^\\[u\\d+\\]/gm))].map((u, i) => ({ title: "Part " + (i + 1), purpose: "p", risk: "low", reason: "old warning " + (i + 1) + " \\uFF20x", units: [u.slice(1, -1)] })) } })));`);
-  chmodSync(bin, 0o755);
+  const dir = mkdtempSync(join(tmpdir(), "tranche-cli-")), repo = join(dir, "my repo");
+  program(dir, "claude", `let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ structured_output: s.includes("@") ? {} : s.includes("has pushed again") ? (process.env.NO_ADVICE ? {} : { advice: [{ piece: 2, risk: "high", reason: "new warning" }, { piece: 1, risk: "high", reason: "not asked for" }] }) : { pieces: [...new Set(s.match(/^\\[u\\d+\\]/gm))].map((u, i) => ({ title: "Part " + (i + 1), purpose: "p", risk: "low", reason: "old warning " + (i + 1) + " \\uFF20x", units: [u.slice(1, -1)] })) } })));`);
   let extra = {};
   const run = (cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home"), GIT_PAGER: "cat", ...extra } }); return { ...r, all: r.stdout + r.stderr }; };
   const git = (...args: string[]) => run("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args), at = ["--repo", repo, "--head", "feat/x"];
@@ -35,8 +34,7 @@ let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.lo
 
 test("a local branch can be named as main..my-branch, from anywhere in the repository", () => {
   const dir = mkdtempSync(join(tmpdir(), "tranche-cli-")), repo = join(dir, "repo"), sub = join(repo, "sub");
-  writeFileSync(join(dir, "claude"), `#!/usr/bin/env node
-process.stdin.resume().on("end", () => console.log(JSON.stringify({ structured_output: { pieces: [{ title: "Only part", purpose: "p", risk: "low", reason: "r", units: ["u1"] }] } })));`, { mode: 0o755 });
+  program(dir, "claude", `process.stdin.resume().on("end", () => console.log(JSON.stringify({ structured_output: { pieces: [{ title: "Only part", purpose: "p", risk: "low", reason: "r", units: ["u1"] }] } })));`);
   const run = (cwd: string, cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home"), GIT_PAGER: "cat" } }); return r.stdout + r.stderr; };
   const git = (...args: string[]) => run(repo, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args), tranche = (cwd: string, ...args: string[]) => run(cwd, process.execPath, join(import.meta.dirname, "..", "bin", "tranche.js"), ...args);
   mkdirSync(sub, { recursive: true }); git("init", "-qb", "main"); writeFileSync(join(sub, "a.txt"), "a\n"); git("add", "-A"); git("commit", "-qm", "base"); git("checkout", "-qb", "feat/x.1"); writeFileSync(join(sub, "a.txt"), "b\n"); git("commit", "-qam", "change");

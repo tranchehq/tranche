@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fixMessage, outside, runFix, saveFix } from "../src/fix.ts";
 import { git } from "../src/git.ts";
 import type { Unit } from "../src/units.ts";
-import { change } from "./helper.ts";
+import { change, program } from "./helper.ts";
 
 const body = (n: string) => Array.from({ length: 40 }, (_, i) => `${n}${i}\n`);
 const put = (n: string, at: number, s: string) => { const b = body(n); b[at] = s; return b.join(""); };
@@ -38,10 +38,9 @@ test("the message says what's wrong and where, without any code", () => {
 
 test("sending a piece back, from the command to the next report", () => {
   const dir = mkdtempSync(join(tmpdir(), "tranche-fix-cli-")), repo = join(dir, "repo");
-  writeFileSync(join(dir, "claude"), `#!/usr/bin/env node
-const fs = require("fs"); let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  program(dir, "claude", `const fs = require("fs"); let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
   if (process.argv.includes("--restricted")) { fs.writeFileSync(${JSON.stringify(join(dir, "asked"))}, s + process.argv.join(" ")); fs.writeFileSync("b.txt", "fixed\\n"); if (process.env.WIDE) fs.writeFileSync("a.txt", "a3\\n"); return console.log(JSON.stringify({ result: "Fixed it." })); }
-  console.log(JSON.stringify({ structured_output: s.includes("has pushed again") ? { advice: [] } : { pieces: [1, 2].map((n) => ({ title: "Part " + n, purpose: "p", risk: "low", reason: "r", units: ["u" + n] })) } })); });`, { mode: 0o755 });
+  console.log(JSON.stringify({ structured_output: s.includes("has pushed again") ? { advice: [] } : { pieces: [1, 2].map((n) => ({ title: "Part " + n, purpose: "p", risk: "low", reason: "r", units: ["u" + n] })) } })); });`);
   const run = (extra: object, cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd: repo, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home"), ...extra } }); return { ...r, all: r.stdout + r.stderr }; };
   const git = (...args: string[]) => run({}, "git", ...args), T = (extra: object, ...args: string[]) => run(extra, process.execPath, join(import.meta.dirname, "..", "src", "cli.ts"), ...args);
   mkdirSync(repo); git("init", "-qb", "main"); git("config", "user.name", "Sam"); git("config", "user.email", "s@example.com");

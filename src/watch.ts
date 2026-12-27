@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { BOT, hasPlan } from "./action.ts";
+import { tool } from "./tools.ts";
 
 type Pr = { number: number; draft: boolean; head: string; author: string; reviewers: string[] };
 export type Hub = {
@@ -11,7 +12,7 @@ export type Hub = {
 };
 
 export function hub(repo: string): Hub {
-  const gh = (path: string, jq: string, ...more: string[]) => execFileSync("gh", ["api", path, "--jq", jq, ...more], { maxBuffer: 1 << 27, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+  const gh = (path: string, jq: string, ...more: string[]) => execFileSync(tool("gh")[0], ["api", path, "--jq", jq, ...more], { maxBuffer: 1 << 27, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
   const rows = (s: string) => s.split("\n").filter(Boolean).map((l) => JSON.parse(l));
   return {
     me: gh("user", ".login"),
