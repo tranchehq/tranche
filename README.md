@@ -26,22 +26,6 @@
 
 Tranche is an early prototype. Use it [on GitHub with your team](#use-it-with-your-team), or [on your own computer](#get-started).
 
-## Use it with your team
-
-Split a PR on your computer, then put the plan on GitHub:
-
-```sh
-tranche share https://github.com/owner/repo/pull/123
-```
-
-Or let it do that by itself for big PRs you open or are asked to review:
-
-```sh
-tranche watch owner/repo
-```
-
-Teammates approve pieces by commenting `/tranche approve 1 3`, or ask for changes with `/tranche changes 2: why`. Tranche updates the plan after every push. There's no server, API key or new account. [Set it up](docs/github.md).
-
 ## Get started
 
 Nothing is posted to GitHub unless you run `tranche share` or `tranche watch`.
@@ -59,6 +43,8 @@ npm install -g tranche-cli
 ```sh
 tranche https://github.com/owner/repo/pull/123
 ```
+
+This usually takes about a minute. It prints the pieces in order, with what to check in each.
 
 **Want it to look harder?** Add `--deep`, and the AI reads every piece again just to look for bugs. It uses 3 to 5 times as much of your AI plan and takes about twice as long, so save it for changes that matter. In a small test on 7 PRs, it named 32 of 171 real bugs, compared with 6 without it.
 
@@ -107,6 +93,22 @@ tranche https://github.com/owner/repo/pull/123
 
 > [!IMPORTANT]
 > Tranche sends the PR's changes to the AI you choose, when it splits the PR and again when pieces change. `--deep` also sends the rest of the files the PR edits. Check that you're allowed to share the code. With an open model on your own computer, they aren't sent to an AI company.
+
+## Use it with your team
+
+Split a PR on your computer, then put the plan on GitHub:
+
+```sh
+tranche share https://github.com/owner/repo/pull/123
+```
+
+Or let it do that by itself for big PRs you open or are asked to review:
+
+```sh
+tranche watch owner/repo
+```
+
+Teammates approve pieces by commenting `/tranche approve 1 3`, or ask for changes with `/tranche changes 2: why`. Tranche updates the plan after every push. There's no server, API key or new account. [Set it up](docs/github.md).
 
 ## Choose the AI
 

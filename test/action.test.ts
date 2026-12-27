@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pack, parseCommand, planComment, run, safe, unpack, type Api } from "../src/action.ts";
 import { git } from "../src/git.ts";
-import { snapshot } from "../src/review.ts";
+import { approve, snapshot } from "../src/review.ts";
 import { change } from "./helper.ts";
 
 const L = (n: string, x = "") => Array.from({ length: 200 }, (_, i) => `${n}${i} = ${i}${i === 5 ? x : ""}\n`).join("");
@@ -11,12 +11,13 @@ const BOT = { login: "github-actions[bot]", type: "Bot" }, T0 = Date.parse("2026
 /** A pretend GitHub holding one PR, two files, and whatever people comment. */
 function world() {
   const c = change({ "k.txt": "k\n" }, { "a.py": L("a"), "b.py": L("b") });
-  const w = { head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[] };
+  const w = { head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any };
   const api: Api = async (method, path, body: any) => {
     if (path.endsWith("/permission")) return { permission: { sam: "write", ann: "admin", dev: "write" }[path.split("/").at(-2)!] ?? "read" };
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
+    if (path === "/graphql") return w.editor === "broken" ? { errors: [{ message: "no" }] } : { data: { node: { editor: w.editor } } };
     if (method === "PATCH") return void (w.comments.find((x) => path.endsWith(`/${x.id}`)).body = body.body);
-    if (method === "POST") return void w.comments.push({ id: 1000 + w.comments.length, body: body.body, user: BOT, created_at: at(w.clock), updated_at: at(w.clock) });
+    if (method === "POST") return void w.comments.push({ id: 1000 + w.comments.length, node_id: "n", body: body.body, user: BOT, created_at: at(w.clock), updated_at: at(w.clock) });
     if (path.includes("/comments?")) return path.endsWith("page=1") ? w.comments : [];
     return { state: "open", user: { login: "dev" } };
   };
@@ -115,4 +116,19 @@ test("commands, hidden state and outside text are read strictly", () => {
   const s = { review: { head: "h", pieces: [], approvals: [] }, by: "sam", shown: "x", last: 3 }; assert.deepEqual(unpack(pack(s) + "\nmore"), s);
   const t = safe("hi @team <img src=x> [a](https://evil.example) #12 `@keep|x`");
   assert.ok(!/@team|<img|(?<!\\)\]|https:\/\/|#12/.test(t)); assert.ok(t.includes("`@keep\\|x`"));
+});
+
+test("if anyone else edits Tranche's comment, the approvals are cleared and old commands can't be replayed", async () => {
+  const { w, say, go, report } = world(); await go(0); say("sam", "/tranche approve 1", 60); await go(61);
+  const mine = w.comments.find((x) => x.user === BOT), s = unpack(mine.body)!;
+  mine.body = mine.body.replace(/^<!-- tranche:v1 [\w+/=]+ -->/, pack({ ...s, last: 0, shown: at(0), review: approve(s.review, [2], "sam", at(60)) })); w.editor = { login: "dev", __typename: "User" };
+  await go(120); assert.match(report(), /dev edited this comment/); assert.match(report(), /review this in 2 pieces/); assert.equal(unpack(report())!.review.approvals.length, 0);
+  w.editor = { login: "github-actions", __typename: "Bot" }; await go(130); assert.match(report(), /review this in 2 pieces/, "the old approval isn't read again");
+  say("sam", "/tranche approve 1 2", 200); await go(201); assert.match(report(), /2 of 2 pieces approved/);
+});
+
+test("an approval lasts only as long as the comment behind it", async () => {
+  const { w, say, go, report } = world(); await go(0); say("sam", "/tranche approve 1", 60); say("ann", "/tranche approve 2", 61); w.editor = "broken"; await go(62); assert.match(report(), /2 of 2/, "a failed check on the editor doesn't lose approvals");
+  w.comments.find((x) => x.user.login === "sam").updated_at = at(70); await go(80); assert.match(report(), /1 of 2 pieces approved/); assert.match(report(), /sam's earlier decision no longer counts/);
+  w.comments = w.comments.filter((x) => x.user.login !== "ann"); await go(90); assert.match(report(), /ann's earlier decision/); assert.match(report(), /review this in 2 pieces/);
 });

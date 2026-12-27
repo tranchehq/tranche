@@ -71,6 +71,8 @@ export async function readAgain(pieces: Piece[], prompts: string[][], read: Read
           if (rank.indexOf(f.risk) > rank.indexOf(risk)) risk = f.risk;
         } catch (e) { if (!missed.includes(i + 1)) missed.push(i + 1); log(`couldn't look for bugs in ${prompts[i].length > 1 ? "all of " : ""}piece ${i + 1}: ${(e as Error).message}`); }
       }
+      // When no part of it could be read, what an earlier look found is kept, still marked as being about that version.
+      if (!bugs.length && missed.includes(i + 1) && pieces[i].bugs) continue;
       // A piece that was only partly read isn't marked as read, so the next try reads it again.
       out[i] = { ...pieces[i], risk, bugs: bugs.length ? bugs : undefined, read: missed.includes(i + 1) ? (bugs.length ? mark(pieces[i]) + "?" : undefined) : mark(pieces[i]) };
     }

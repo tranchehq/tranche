@@ -71,6 +71,6 @@ test("after a push, files from Windows show just their new lines", async () => {
 });
 
 test("test files are known by their name in every common language", () => {
-  for (const p of ["a_test.go", "a_test.py", "src/a_test.odin", "a_spec.rb", "src/CartTest.java", "CartTests.cs", "a.test.ts", "test_a.py"]) assert.ok(isTest(p), p);
-  for (const p of ["src/Latest.java", "contest.py", "src/attestation.ts", "Test.java", "a_tester.go", "latest.cs"]) assert.ok(!isTest(p), p);
+  for (const p of ["a_test.go", "a_test.py", "src/a_test.odin", "a_spec.rb", "src/CartTest.java", "CartTests.cs", "a.test.ts", "test_a.py", "src/a/tests.rs", "app/tests.py"]) assert.ok(isTest(p), p);
+  for (const p of ["src/Latest.java", "contest.py", "src/attestation.ts", "Test.java", "a_tester.go", "latest.cs", "src/contests.rs"]) assert.ok(!isTest(p), p);
 });

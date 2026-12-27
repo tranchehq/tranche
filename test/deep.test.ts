@@ -49,3 +49,8 @@ test("a piece that couldn't be read is tried again", async () => {
   const c = setup(); let n = 0; const first = await analyze(source(c), { ask: async () => pieces(c), read: async () => { n++; throw new Error("no answer"); } });
   assert.equal(n, 2); await analyze(source(c), { before: snapshot(c, first.plan.pieces), reuse: true, read: async () => { n++; return { risk: "low", bugs: [] }; } }); assert.equal(n, 4);
 });
+
+test("a failed second look keeps what the first one found", async () => {
+  const p = { title: "T", purpose: "p", risk: "low", reason: "r", units: ["u1"], bugs: ["f: breaks"], read: "an earlier version" }, fail = async () => { throw new Error("no answer"); };
+  const r = await readAgain([p], [["x"]], fail, 1, () => "now", () => {}); assert.deepEqual(r, { pieces: [p], missed: [1] });
+});
