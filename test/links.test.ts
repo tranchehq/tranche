@@ -80,3 +80,11 @@ test("a file named by its path counts as used, in any language", () => {
   assert.ok(!uses("a/x.rb", `load "helper.data"`, "b/helper.data"), "same name in another folder"); assert.ok(!uses("docs/a.md", "see src/a.go", "src/a.go"), "documents only mention it");
   assert.ok(!uses("a.go", "package a\n// see src/b.go\n", "src/b.go"), "comments only mention it");
 });
+
+test("a build tool's own kind of import is followed by its path", () => {
+  const at = (use: string) => ({ "src/a.ts": `import x from "${use}";`, "templates/jobs/select.ts": SELECT });
+  hits("path after a colon", at("worker:jobs/select"), "templates/jobs/select.ts"); hits("relative", at("raw:../templates/jobs/select"), "templates/jobs/select.ts");
+  misses("a plugin's own module", at("astro:content"), "templates/jobs/select.ts");
+  for (const outside of ["node:fs/promises", "cloudflare:workers", "npm:left/pad"]) misses(outside, at(outside), "templates/jobs/select.ts");
+  assert.equal(follow(at("worker:gone/thing"), ["templates/jobs/select.ts"]).unsure.length, 1, "a path that leads nowhere is said to be unsure");
+});

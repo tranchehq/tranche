@@ -135,6 +135,13 @@ export function linker(repo: string, head: string) {
   const places = (from: string, mod: string): { at: string[]; sure: boolean; within?: string } => {
     const m = latin1(mod.replace(/[?#].*$/, (x, i: number) => (i ? "" : x)));
     if (/^\.\.?(\/|$)/.test(m)) return { at: [posix.join(posix.dirname(from), m)], sure: true };
+    // A build tool's own kind of import, like "worker:jobs/Proxy": what follows the colon is often a path.
+    const own = /^(?!(?:node|bun|npm|jsr|data|https?|file|cloudflare):)[a-z][\w+.-]*:(.+)$/i.exec(m)?.[1];
+    if (own) {
+      if (/^\.\.?\//.test(own)) return { at: [posix.join(posix.dirname(from), own)], sure: true };
+      const end = own.replace(/^\/+/, "").replace(JS, ""), at = files!.concat(extra).filter((f) => [...keys(f)].some((k) => k === end || k.endsWith("/" + end)));
+      return { at, sure: at.length > 0 || !end.includes("/") };
+    }
     const at: string[] = []; let mapped = false;
     for (const c of configs) {
       if (c.dir && !from.startsWith(c.dir + "/")) continue;
