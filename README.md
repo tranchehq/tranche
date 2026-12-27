@@ -60,7 +60,7 @@ npm install -g tranche-cli
 tranche https://github.com/owner/repo/pull/123
 ```
 
-**Want it to look harder?** Add `--deep`, and the AI reads every piece again just to look for bugs. It uses about 5 times as much of your AI plan and takes about twice as long, so save it for changes that matter. In a small test on 7 PRs, it named 32 of 171 real bugs, compared with 6 without it.
+**Want it to look harder?** Add `--deep`, and the AI reads every piece again just to look for bugs. It uses 3 to 5 times as much of your AI plan and takes about twice as long, so save it for changes that matter. In a small test on 7 PRs, it named 32 of 171 real bugs, compared with 6 without it.
 
 ```sh
 tranche https://github.com/owner/repo/pull/123 --deep

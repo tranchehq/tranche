@@ -34,7 +34,7 @@ tranche where                    which AI your code is sent to, and what was sen
   --fix                 for changes: have Claude make the fix right away, on a branch of its own
   --min-lines 300       for watch: skip smaller PRs
   --ai copilot          use GitHub Copilot instead of Claude. For an open model on your computer: ollama
-  --deep                read every piece again to look for bugs. Finds more, and uses about 5 times as much of your AI plan
+  --deep                read every piece again to look for bugs. Finds more, and uses 3 to 5 times as much of your AI plan
   --version
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)

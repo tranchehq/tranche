@@ -104,7 +104,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   if (read) {
     // What's approved, or was already read like this, doesn't need it again.
     const prompts = plan.pieces.map((p, i) => (review?.pieces[i].state === "approved" || p.read === version(p, prints) ? [] : readPrompts(src.title, plan.pieces, i, c.units, plan.steps.at(-1)!.contents, generated))), n = prompts.filter((x) => x.length).length;
-    if (n) log(`${n === plan.pieces.length ? `split into ${n} piece${n === 1 ? "" : "s"}; now` : "now"} reading ${n === 1 ? "one piece" : `${n} pieces`} in full to look for bugs`);
+    if (n) log(`reading ${n === 1 ? "one piece" : `${n} pieces`} in full to look for bugs`);
     // An open model runs on one computer, which usually handles one request at a time.
     ({ pieces: plan.pieces, missed } = await readAgain(plan.pieces, prompts, read, to.ai === "ollama" ? 1 : 4, (p) => version(p, prints), log));
   }
