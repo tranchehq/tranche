@@ -15,6 +15,7 @@ import { approve, load, save, snapshot, type Review } from "./review.ts";
 import type { Config } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { hub, look } from "./watch.ts";
+import { quote, tool } from "./tools.ts";
 
 const USAGE = `tranche <github PR link>
 tranche main..my-branch          a local branch, compared with main
@@ -37,7 +38,6 @@ tranche where                    which AI your code is sent to, and what was sen
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
 Only share and watch post anything to GitHub.`;
-const quote = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
 const log = (s: string) => console.error("  " + s);
 /** Approvals live here, on this machine only. */
 const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g, "_") + ".json");
@@ -45,7 +45,7 @@ const prKey = (url: string) => parsePr(url).slice(1).join("__").toLowerCase();
 const localKey = (repo: string, head: string) => `local__${basename(resolve(repo))}__${createHash("sha256").update(`${resolve(repo)}\0${head}`).digest("hex").slice(0, 12)}`;
 
 const gh = (args: string[], input?: string) => {
-  const run = (stdin: number | "ignore") => execFileSync("gh", ["api", ...args], { stdio: [stdin, "pipe", "pipe"] }).toString().trim();
+  const run = (stdin: number | "ignore") => execFileSync(tool("gh")[0], ["api", ...args], { stdio: [stdin, "pipe", "pipe"] }).toString().trim();
   return input === undefined ? run("ignore") : withInput(input, run);
 };
 
@@ -133,10 +133,10 @@ async function main() {
     if (doing === "show") {
       const n = numbers[0], commit = saved.commits?.[n - 1];
       if (numbers.length !== 1 || !commit) throw new Error(saved.commits ? `Choose one piece from 1 to ${saved.commits.length}.` : "Make the report again first, then try this.");
-      process.exitCode = spawnSync("git", ["-C", link ? repoFor(link) : v.repo!, "diff", `${commit}^`, commit], { stdio: "inherit" }).status ?? 1;
+      process.exitCode = spawnSync(tool("git")[0], ["-C", link ? repoFor(link) : v.repo!, "diff", `${commit}^`, commit], { stdio: "inherit" }).status ?? 1;
       return;
     }
-    let by = "you"; try { by = execFileSync("git", ["config", "user.name"]).toString().trim() || by; } catch { /* no name set */ }
+    let by = "you"; try { by = execFileSync(tool("git")[0], ["config", "user.name"]).toString().trim() || by; } catch { /* no name set */ }
     if (v.fix && doing === "changes" && !v.note?.trim()) throw new Error("say what's wrong, using --note.");
     const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined);
     save(file, marked);

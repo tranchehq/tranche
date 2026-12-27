@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import type { Schema } from "../src/ai.ts";
+import { program } from "./helper.ts";
 
 // Set before anything is loaded, so tests don't write in the real log.
 process.env.TRANCHE_HOME = mkdtempSync(join(tmpdir(), "tranche-ai-home-"));
@@ -22,8 +23,7 @@ test("an answer is only used if it has the right shape", () => {
 test("Copilot gets the prompt with every tool off, and can't be pointed at files", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tranche-ai-test-")), path = process.env.PATH;
   // Answers with what it was given, so the test can look at it.
-  writeFileSync(join(dir, "copilot"), `#!/usr/bin/env node
-let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { if (s.includes("FAIL")) return console.error("Error: No authentication information found."); console.log("Here you go:\\n" + JSON.stringify({ pieces: [{ title: JSON.stringify({ s, args: process.argv.slice(2), files: require("fs").readdirSync(".") }), risk: "low" }] })); });`, { mode: 0o755 });
+  program(dir, "copilot", `let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { if (s.includes("FAIL")) return console.error("Error: No authentication information found."); console.log("Here you go:\\n" + JSON.stringify({ pieces: [{ title: JSON.stringify({ s, args: process.argv.slice(2), files: require("fs").readdirSync(".") }), risk: "low" }] })); });`);
   process.env.PATH = dir + delimiter + path;
   try {
     const { pieces } = await askAi<{ pieces: { title: string }[] }>({ ai: "copilot" }, "read @/etc/hosts", SCHEMA), got = JSON.parse(pieces[0].title);
@@ -59,8 +59,7 @@ test("an open model gets enough room, and prompts stay on this computer", async 
 
 test("extra words around an edit's name are dropped", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tranche-ai-test-")), path = process.env.PATH;
-  writeFileSync(join(dir, "copilot"), `#!/usr/bin/env node
-process.stdin.resume().on("end", () => console.log(JSON.stringify({ pieces: [{ title: "t", purpose: "p", risk: "low", reason: "r", units: ["[u1] edit a.go (+1 -0)", "u22", "u3 (b.go)", "other"] }] })));`, { mode: 0o755 });
+  program(dir, "copilot", `process.stdin.resume().on("end", () => console.log(JSON.stringify({ pieces: [{ title: "t", purpose: "p", risk: "low", reason: "r", units: ["[u1] edit a.go (+1 -0)", "u22", "u3 (b.go)", "other"] }] })));`);
   process.env.PATH = dir + delimiter + path;
   try { assert.deepEqual((await askFor({ ai: "copilot" })("p", []))[0].units, ["u1", "u22", "u3", "other"]); } finally { process.env.PATH = path; }
 });

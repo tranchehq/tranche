@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tool } from "./tools.ts";
 
 const ENV = {
   ...process.env, GIT_TERMINAL_PROMPT: "0",
@@ -24,7 +25,7 @@ export function withInput<T>(input: string | Buffer, start: (stdin: number) => T
 
 /** Output is latin1 so file bytes survive a round trip unchanged. */
 export function git(repo: string, args: string[], input?: string, env: Record<string, string> = {}): string {
-  const run = (stdin: number | "ignore") => execFileSync("git", ["-C", repo, ...args], { env: { ...ENV, ...env }, maxBuffer: 1 << 29, stdio: [stdin, "pipe", "pipe"] }).toString("latin1");
+  const run = (stdin: number | "ignore") => execFileSync(tool("git")[0], ["-C", repo, ...args], { env: { ...ENV, ...env }, maxBuffer: 1 << 29, stdio: [stdin, "pipe", "pipe"] }).toString("latin1");
   return input === undefined ? run("ignore") : withInput(Buffer.from(input, "latin1"), run);
 }
 export const utf8 = (s: string) => Buffer.from(s, "latin1").toString("utf8");

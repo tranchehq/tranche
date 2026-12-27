@@ -38,6 +38,7 @@ test("the log says where requests went, but never what was in them", () => {
 test("a whole review works with everything but this computer blocked", (t) => {
   const script = join(import.meta.dirname, "offline.ts"), mac = process.platform === "darwin";
   const block = mac ? ["sandbox-exec", "-p", '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))'] : ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$@"', "sh"];
+  if (process.platform === "win32") return t.skip("no simple way to block the network for one program on Windows");
   if (spawnSync(block[0], [...block.slice(1), "true"]).status !== 0) { assert.ok(!process.env.CI, "this has to run in CI"); return t.skip("can't block the network here"); }
   const r = spawnSync(block[0], [...block.slice(1), process.execPath, script], { encoding: "utf8", timeout: 120_000 }); assert.equal(r.status, 0, r.stderr);
   const got = JSON.parse(r.stdout); assert.ok(!["open", "timeout"].includes(got.outside), `the internet really was blocked: ${got.outside}`);

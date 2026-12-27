@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isHere, ollamaUrl, record, type Choice } from "./choice.ts";
 import { withInput } from "./git.ts";
+import { tool } from "./tools.ts";
 
 export type Schema = { type?: string; required?: string[]; properties?: Record<string, Schema>; items?: Schema; minItems?: number; enum?: string[] };
 
@@ -39,8 +40,8 @@ const asJson = (prompt: string, schema: Schema) => `${prompt}\n\nReply with only
 
 /** Runs a program in an empty folder with the prompt as its input, and gives back what it printed. */
 const run = (cmd: string, args: string[], prompt: string) => new Promise<{ out: string; err: string }>((ok, fail) => {
-  const cwd = mkdtempSync(join(tmpdir(), "tranche-ai-")), end = () => { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open in the program on Windows */ } };
-  const p = withInput(noMentions(prompt), (stdin) => spawn(cmd, args, { cwd, timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
+  const [bin, before] = tool(cmd), cwd = mkdtempSync(join(tmpdir(), "tranche-ai-")), end = () => { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open in the program on Windows */ } };
+  const p = withInput(noMentions(prompt), (stdin) => spawn(bin, [...before, ...args], { cwd, timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
   let out = "", err = "";
   p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d));
   p.on("error", (e) => { end(); fail(e); }); p.on("close", () => { end(); ok({ out, err }); });

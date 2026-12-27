@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { python, tool } from "./tools.ts";
 
 /** Downloads, reports and approvals live outside the install, so updating never deletes them. */
 export const DATA = process.env.TRANCHE_HOME || join(homedir(), ".tranche");
@@ -8,7 +9,8 @@ export const DATA = process.env.TRANCHE_HOME || join(homedir(), ".tranche");
 export type Tool = "git" | "gh" | "claude" | "copilot" | "python3";
 type Run = (cmd: string, args: string[]) => { ok: boolean; missing: boolean; out: string };
 const run: Run = (cmd, args) => {
-  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 20_000 });
+  let start; try { start = cmd === "python3" ? python() : tool(cmd); } catch { return { ok: false, missing: true, out: "" }; }
+  const r = spawnSync(start[0], [...start[1], ...args], { encoding: "utf8", timeout: 20_000 });
   return { ok: r.status === 0, missing: (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT", out: r.stdout ?? "" };
 };
 const INSTALL: Record<Tool, string> = {

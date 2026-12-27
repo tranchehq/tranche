@@ -12,6 +12,7 @@ import { advised, describe, edits, outdated, regroup, statuses, unadvised, unrea
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { readChange } from "./units.ts";
+import { tool } from "./tools.ts";
 
 export type Source = { repo: string; base: string; head: string; title: string; label: string; /** What is compared, when there's no PR link. */ from?: string; /** Branches from earlier versions, which this one replaces. */ replaces?: RegExp };
 export const BADGE: Record<Level, string> = { cleared: "🟢 Cleared", quick: "🟢 Quick look", normal: "🟡 Normal review", careful: "🔴 Careful review" };
@@ -23,7 +24,7 @@ export function fetchPr(url: string): Source {
   const m = parsePr(url);
   const [, owner, name, num] = m, slug = `${owner}/${name}`;
   const api = (p: string, jq: string) => {
-    try { return execFileSync("gh", ["api", p, "--jq", jq], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }).toString().trim(); }
+    try { return execFileSync(tool("gh")[0], ["api", p, "--jq", jq], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }).toString().trim(); }
     catch (e) {
       const why = String((e as { stderr?: Buffer }).stderr ?? e).trim();
       throw new Error(/HTTP 404/.test(why) ? `can't find ${url}. If it's private, check that your GitHub login can open it: gh auth status` : `GitHub said: ${why}`);

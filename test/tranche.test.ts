@@ -18,7 +18,7 @@ test("every ordering of edits ends at the exact original tree", () => {
   const after = L(40); after[0] = "first\n"; after.splice(10, 2); after.splice(20, 0, "in\n", "in2\n"); after[after.length - 1] = "no newline é";
   const c = change({ "a.txt": L(40).join(""), "gone.txt": "bye\n", "bin": Buffer.from([0, 255, 1]), "old name.txt": L(30).join(""), "run.sh": "x\n" },
     { "a.txt": after.join(""), "gone.txt": null, "bin": Buffer.from([0, 254, 2]), "new é.txt": "crlf\r\n" }, (d) => { renameSync(join(d, "old name.txt"), join(d, "moved.txt")); chmodSync(join(d, "run.sh"), 0o755); });
-  assert.ok(c.units.length >= 9);
+  assert.ok(c.units.length >= (process.platform === "win32" ? 8 : 9), "Windows files have no run permission to change");
   const ids = c.units.map((u) => u.id);
   assert.equal(buildStep(c, new Set()).tree, git(c.repo, ["rev-parse", `${c.base}^{tree}`]).trim());
   for (let r = 0; r < 12; r++) {

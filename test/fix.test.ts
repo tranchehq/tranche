@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fixMessage, outside, runFix, saveFix } from "../src/fix.ts";
 import { git } from "../src/git.ts";
 import type { Unit } from "../src/units.ts";
-import { change } from "./helper.ts";
+import { change, program } from "./helper.ts";
 
 const body = (n: string) => Array.from({ length: 40 }, (_, i) => `${n}${i}\n`);
 const put = (n: string, at: number, s: string) => { const b = body(n); b[at] = s; return b.join(""); };
@@ -23,9 +23,8 @@ test("a fix is made on a copy, and anything outside the piece is named", async (
   assert.equal((await go(() => {})).commit, undefined); assert.equal(saveFix(c.repo, "x", good.commit!), "tranche-fix/x"); assert.equal(saveFix(c.repo, "x", wide.commit!), "tranche-fix/x-2", "an earlier fix is kept");
 });
 
-test("the copy has no Git folder and no working links, and links survive the fix", async (t) => {
-  if (process.platform === "win32") return t.skip("links need special rights on Windows");
-  const c = change({ "a.txt": "a\n" }, { "a.txt": "b\n" }); symlinkSync("/etc/hosts", join(c.repo, "link")); git(c.repo, ["add", "-A"]); git(c.repo, ["commit", "-qm", "link"]); const head = git(c.repo, ["rev-parse", "HEAD"]).trim();
+test("the copy has no Git folder and no working links, and links survive the fix", async () => {
+  const c = change({ "a.txt": "a\n" }, { "a.txt": "b\n" }); git(c.repo, ["update-index", "--add", "--cacheinfo", `120000,${git(c.repo, ["hash-object", "-w", "--stdin"], "/etc/hosts").trim()},link`]); git(c.repo, ["commit", "-qm", "link"]); const head = git(c.repo, ["rev-parse", "HEAD"]).trim();
   let saw = {}; const r = await runFix(c.repo, head, "p", "m\n", async (_, d) => { saw = { git: existsSync(join(d, ".git")), link: lstatSync(join(d, "link")).isSymbolicLink() }; writeFileSync(join(d, "a.txt"), "c\n"); return ""; });
   assert.deepEqual(saw, { git: false, link: false }); assert.equal(git(c.repo, ["diff", "--name-only", head, r.commit!]).trim(), "a.txt"); assert.match(git(c.repo, ["ls-tree", r.commit!, "link"]), /^120000/);
   await assert.rejects(runFix(c.repo, head, "p", "m\n", async (_, d) => { mkdirSync(join(d, "sub")); git(join(d, "sub"), ["init", "-q"]); git(join(d, "sub"), ["commit", "-qm", "x", "--allow-empty"]); return ""; }), /repository inside/);
@@ -38,10 +37,9 @@ test("the message says what's wrong and where, without any code", () => {
 
 test("sending a piece back, from the command to the next report", () => {
   const dir = mkdtempSync(join(tmpdir(), "tranche-fix-cli-")), repo = join(dir, "repo");
-  writeFileSync(join(dir, "claude"), `#!/usr/bin/env node
-const fs = require("fs"); let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  program(dir, "claude", `const fs = require("fs"); let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
   if (process.argv.includes("--restricted")) { fs.writeFileSync(${JSON.stringify(join(dir, "asked"))}, s + process.argv.join(" ")); fs.writeFileSync("b.txt", "fixed\\n"); if (process.env.WIDE) fs.writeFileSync("a.txt", "a3\\n"); return console.log(JSON.stringify({ result: "Fixed it." })); }
-  console.log(JSON.stringify({ structured_output: s.includes("has pushed again") ? { advice: [] } : { pieces: [1, 2].map((n) => ({ title: "Part " + n, purpose: "p", risk: "low", reason: "r", units: ["u" + n] })) } })); });`, { mode: 0o755 });
+  console.log(JSON.stringify({ structured_output: s.includes("has pushed again") ? { advice: [] } : { pieces: [1, 2].map((n) => ({ title: "Part " + n, purpose: "p", risk: "low", reason: "r", units: ["u" + n] })) } })); });`);
   const run = (extra: object, cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd: repo, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home"), ...extra } }); return { ...r, all: r.stdout + r.stderr }; };
   const git = (...args: string[]) => run({}, "git", ...args), T = (extra: object, ...args: string[]) => run(extra, process.execPath, join(import.meta.dirname, "..", "src", "cli.ts"), ...args);
   mkdirSync(repo); git("init", "-qb", "main"); git("config", "user.name", "Sam"); git("config", "user.email", "s@example.com");
