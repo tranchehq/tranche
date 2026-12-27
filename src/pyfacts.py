@@ -26,4 +26,4 @@ def facts(src):
     return {"names": None if star else sorted(bound), "imports": imports,
             "undefined": [] if star else sorted(loads - bound), "ast": same}
 
-json.dump({p: facts(s) for p, s in json.load(sys.stdin).items()}, sys.stdout)
+json.dump({p: facts(s) for p, s in json.load(sys.stdin.buffer).items()}, sys.stdout)

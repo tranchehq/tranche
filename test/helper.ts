@@ -11,7 +11,7 @@ export type Files = Record<string, string | Buffer | null>;
 
 export function change(before: Files, after: Files, tweak = (_: string) => {}) {
   const dir = mkdtempSync(join(tmpdir(), "tranche-test-"));
-  git(dir, ["init", "-q"]);
+  git(dir, ["init", "-q"]); git(dir, ["config", "core.autocrlf", "false"]);
   const save = (fs: Files) => {
     for (const [p, s] of Object.entries(fs)) {
       if (s === null) { rmSync(join(dir, p)); continue; }

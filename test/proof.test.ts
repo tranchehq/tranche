@@ -27,7 +27,7 @@ for (const [name, path, a, b] of [
 ] as const) test(`not proven safe: ${name}`, () => assert.notEqual(verdict({ [path]: a }, { [path]: b }).level, "cleared"));
 
 test("comments and formatting are still proven safe", () => {
-  for (const [path, a, b] of [["a.js", "f( 1,\n 2)\n", "// why\nf(1, 2)\n"], ["a.ts", "/** Old. */\nexport const a = 1;\n", "/** New. */\nexport const a = 1;\n"], ["a.py", "\ufeffx = 1\n", "\ufeffx = 1  # one\n"], ["a.py", "# coding: utf-8\nx = 1\n", "# coding: utf-8\n# one\nx = 1\n"], ["a.js", "f()\r\n", "// why\r\nf()\r\n"]] as const) assert.equal(verdict({ [path]: a }, { [path]: b }).level, "cleared", b);
+  for (const [path, a, b] of [["a.js", "f( 1,\n 2)\n", "// why\nf(1, 2)\n"], ["a.ts", "/** Old. */\nexport const a = 1;\n", "/** New. */\nexport const a = 1;\n"], ["a.py", "\ufeffx = 1\n", "\ufeffx = 1  # one\n"], ["a.py", "x = 'Á 👍'\n", "# é\nx = 'Á 👍'\n"], ["a.py", "# coding: utf-8\nx = 1\n", "# coding: utf-8\n# one\nx = 1\n"], ["a.js", "f()\r\n", "// why\r\nf()\r\n"]] as const) assert.equal(verdict({ [path]: a }, { [path]: b }).level, "cleared", b);
 });
 
 test("a run permission, link or submodule is never proven safe by the text around it", async (t) => {
