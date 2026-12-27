@@ -48,6 +48,8 @@ Nothing is posted to GitHub unless you run `tranche share` or `tranche watch`.
 
 You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code) ([or another AI](#choose-the-ai)), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
 
+It runs on macOS, Linux and Windows. Windows support is new, so please [report anything odd](https://github.com/tranchehq/tranche/issues).
+
 ```sh
 npm install -g github:tranchehq/tranche
 ```
