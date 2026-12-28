@@ -3,9 +3,9 @@ import { dirname, join } from "node:path";
 import { DATA } from "./setup.ts";
 
 /** What can suggest splits and write advice. None of them get tools, so text inside a PR can't make them do anything. */
-export const AIS = ["claude", "copilot", "ollama"] as const;
+export const AIS = ["claude", "copilot", "ollama", "none"] as const;
 export type Ai = (typeof AIS)[number];
-export const LABEL: Record<Ai, string> = { claude: "Claude", copilot: "GitHub Copilot", ollama: "an open model" };
+export const LABEL: Record<Ai, string> = { claude: "Claude", copilot: "GitHub Copilot", ollama: "an open model", none: "no AI" };
 /** Which AI to use. `lock` is the file that decided it, and `about` is what it's asked about, for the log. */
 export type Choice = { ai: Ai; model?: string; host?: string; lock?: string; about?: string };
 
@@ -41,6 +41,8 @@ export function choose(flag?: string, env: NodeJS.ProcessEnv = process.env, rule
   const file = existsSync(dirname(rule)) ? rule : env.TRANCHE_POLICY;
   if (!file) return { ai: (picked || "claude") as Ai, model: env.TRANCHE_MODEL || undefined, host: env.OLLAMA_HOST || undefined };
   const r = readRule(file);
+  // Sending nothing is always allowed.
+  if (picked === "none") return { ai: "none", lock: file };
   if (picked && picked !== r.ai) throw new Error(`your company only allows ${LABEL[r.ai]} here (set in ${file}), so ${LABEL[picked as Ai]} can't be used.`);
   // Without a host, a rule means the model on this computer, whatever OLLAMA_HOST says.
   return { ...r, model: r.model ?? (env.TRANCHE_MODEL || undefined) };
@@ -49,8 +51,10 @@ export function choose(flag?: string, env: NodeJS.ProcessEnv = process.env, rule
 /** The model Claude Code is asked to use when nobody chose one. */
 export const CLAUDE_MODEL = "sonnet";
 export const LOG = join(DATA, "requests.jsonl");
+/** The program this AI needs. An open model is reached over the network. */
+export const program = (c: Choice) => (c.ai === "ollama" || c.ai === "none" ? [] : [c.ai]);
 /** Where a request goes, in words. */
-export const target = (c: Choice) => c.ai === "claude" ? "Anthropic, through Claude Code" : c.ai === "copilot" ? "GitHub Copilot" : `${ollamaUrl(c.host).origin} ${isHere(ollamaUrl(c.host)) ? "(this computer)" : "(another computer)"}`;
+export const target = (c: Choice) => c.ai === "claude" ? "Anthropic, through Claude Code" : c.ai === "copilot" ? "GitHub Copilot" : c.ai === "none" ? "nobody, because no AI is used" : `${ollamaUrl(c.host).origin} ${isHere(ollamaUrl(c.host)) ? "(this computer)" : "(another computer)"}`;
 
 /** Notes a request before it's sent, without any code. If that fails, nothing is sent. */
 export function record(c: Choice, prompt: string, file = LOG, now = new Date()) {
@@ -63,7 +67,7 @@ export function where(c: Choice, file = LOG): string {
   const mine = c.lock && [c.lock, dirname(c.lock)].some((f) => { try { accessSync(f, constants.W_OK); return true; } catch { return false; } });
   const last = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").slice(-10).map((l) => { const r = JSON.parse(l); return `  ${r.when.slice(0, 16).replace("T", " ")}  ${r.about ?? ""}  ${r.bytes} bytes  to ${r.to}`; }) : [];
   return [
-    `Code is sent to: ${target(c)}`, `Model: ${c.model ?? (c.ai === "ollama" ? "not chosen yet" : c.ai === "claude" ? `${CLAUDE_MODEL}, unless you set TRANCHE_MODEL` : "whichever Copilot picks")}`,
+    `Code is sent to: ${target(c)}`, ...(c.ai === "none" ? [] : [`Model: ${c.model ?? (c.ai === "ollama" ? "not chosen yet" : c.ai === "claude" ? `${CLAUDE_MODEL}, unless you set TRANCHE_MODEL` : "whichever Copilot picks")}`]),
     c.lock ? `Locked by: ${c.lock}` : "Not locked: --ai, TRANCHE_AI and OLLAMA_HOST can change this.",
     ...(mine ? ["Warning: your account can change that file, so it isn't really locked for you."] : []),
     "", last.length ? `Latest requests, from ${file}:` : "Nothing has been sent yet.", ...last,

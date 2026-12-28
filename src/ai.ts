@@ -10,6 +10,9 @@ import { tool } from "./tools.ts";
 
 export type Schema = { type?: string; required?: string[]; properties?: Record<string, Schema>; items?: Schema; minItems?: number; enum?: string[] };
 
+/** The AI answered, but not with anything that can be used, so asking for something else may not help. */
+export class NoAnswer extends Error {}
+
 /** What this run cost at API prices, as Claude Code reports it. */
 export const spent = { usd: 0 };
 
@@ -35,7 +38,7 @@ export function readJson(text: string, schema: Schema): unknown {
   for (let at = text.indexOf("{"), tries = 0; at >= 0 && tries < 50; at = text.indexOf("{", at + 1), tries++) {
     try { const x = JSON.parse(text.slice(at, close(at))); if (fits(x, schema)) return x; } catch { /* try the next one */ }
   }
-  throw new Error("the answer wasn't in the right format");
+  throw new NoAnswer("the answer wasn't in the right format");
 }
 const asJson = (prompt: string, schema: Schema) => `${prompt}\n\nReply with only one JSON object, with no other text, that matches this JSON schema:\n${JSON.stringify(schema)}`;
 
@@ -58,7 +61,7 @@ async function copilot({ model }: Choice, prompt: string, schema: Schema): Promi
   const off = ["--available-tools=none", "--deny-tool=shell,write,read,url,memory", "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user"];
   const { out, err } = await run("copilot", ["-s", "--no-color", "--stream=off", "--no-auto-update", ...off, ...(model ? [`--model=${model}`] : [])], asJson(prompt, schema));
   try { return mentions(readJson(out, schema)); }
-  catch (e) { throw new Error(`Copilot gave no usable answer: ${(err.trim() || (e as Error).message).slice(0, 400)}`); }
+  catch (e) { throw new (err.trim() ? Error : NoAnswer)(`Copilot gave no usable answer: ${(err.trim() || (e as Error).message).slice(0, 400)}`); }
 }
 
 /** Calls Ollama and hands over each line of its answer. Unlike `fetch`, it doesn't give up on a slow computer. */
@@ -85,12 +88,13 @@ async function ollama({ model, host }: Choice, prompt: string, schema: Schema): 
   });
   // By default Ollama quietly drops whatever doesn't fit, so ask for enough room, or stop.
   const text = asJson(prompt, schema), size = Math.ceil(Buffer.byteLength(text) / 2.5) + REPLY;
-  if (room && size > room) throw new Error(`This PR is too big for ${model}. It needs room for about ${size} tokens, and the model has ${room}.`);
+  if (room && size > room) throw new NoAnswer(`This PR is too big for ${model}. It needs room for about ${size} tokens, and the model has ${room}.`);
   let out = "", why = "";
   await ollamaCall(at, "/api/chat", { model, messages: [{ role: "user", content: text }], format: schema, think: false, options: { num_ctx: size, num_predict: REPLY, temperature: 0 } }, (x) => { out += x.message?.content ?? ""; why = x.done_reason ?? why; });
-  if (why === "length") throw new Error(`${model} ran out of room before it finished its answer.`);
+  if (why === "length") throw new NoAnswer(`${model} ran out of room before it finished its answer.`);
   return readJson(out, schema);
 }
 
-const ASK = { claude, copilot, ollama };
+const none = async (): Promise<unknown> => { throw new Error("no AI is used, so there's nothing to ask."); };
+const ASK = { claude, copilot, ollama, none };
 export async function askAi<T>(c: Choice, prompt: string, schema: Schema): Promise<T> { record(c, prompt); return (await ASK[c.ai](c, prompt, schema)) as T; }

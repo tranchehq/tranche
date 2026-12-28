@@ -53,12 +53,12 @@ test("catches a missing import inside one file", () => {
   }
 });
 
-test("a stubborn bad plan is joined into pieces that stand alone; an incomplete one is refused", async () => {
+test("a stubborn bad plan is joined into pieces that stand alone; an incomplete one is replaced", async () => {
   const c = change({ "lib.py": "a = 1\n", "use.py": "\n" }, { "lib.py": "a = 1\nb = 2\n", "use.py": "from lib import b\n" });
   const id = (p: string) => c.units.find((u) => u.path === p)!.id;
   const plan = await makePlan(c, "t", async () => [piece([id("use.py")]), piece([id("lib.py")])], () => {});
   assert.equal(plan.pieces.length, 1); assert.equal(plan.merged, 1); assert.equal(plan.steps.at(-1)!.tree, tree(c));
-  await assert.rejects(makePlan(c, "t", async () => [piece(["u1"])], () => {}), /exactly once/);
+  const instead = await makePlan(c, "t", async () => [piece(["u1"])], () => {}); assert.ok(instead.byFile); assert.equal(instead.steps.at(-1)!.tree, tree(c));
 });
 
 test("a piece that is too big gets one more try, kept only if it helps and still works", async () => {

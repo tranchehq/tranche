@@ -1,16 +1,17 @@
-import { askAi, type Schema } from "./ai.ts";
+import { askAi, NoAnswer, type Schema } from "./ai.ts";
 import type { Choice } from "./choice.ts";
 import { utf8 } from "./git.ts";
 import { problems } from "./check.ts";
 import { movedLines, type Generated } from "./kinds.ts";
 import { gapFinder, prepare } from "./langs.ts";
+import { nameOf, splitByFile } from "./split.ts";
 import { buildStep, type Change, type Step, type Unit } from "./units.ts";
 
 export type Piece = { title: string; purpose: string; risk: string; reason: string; units: string[];
   /** Which edits the advice was written about. Missing on a new split. */ about?: string;
   /** Mistakes a deep read thinks it found, each with where it is, and which edits it read. */ bugs?: string[]; read?: string };
 export type Ask = (prompt: string, /** The edits it can choose from. */ ids: string[]) => Promise<Piece[]>;
-export type Plan = { pieces: Piece[]; steps: Step[]; merged: number; attempts: number };
+export type Plan = { pieces: Piece[]; steps: Step[]; merged: number; attempts: number; /** Split without AI: because that was asked for, or why the AI couldn't. */ byFile?: true | string };
 
 const str = { type: "string" };
 const schema = (unit: Schema): Schema => ({ type: "object", required: ["pieces"], properties: { pieces: { type: "array", minItems: 1, items: { type: "object", required: ["title", "purpose", "risk", "reason", "units"], properties: { title: str, purpose: str, risk: { enum: ["low", "medium", "high"] }, reason: str, units: { type: "array", items: unit } } } } } });
@@ -158,15 +159,19 @@ export function newProblems(c: Change, steps: Step[]): string[][] {
   return steps.map((s) => find(s.contents).filter((p) => !known.has(p)));
 }
 
-export async function makePlan(c: Change, title: string, ask: Ask, log: (s: string) => void, generated = new Map<string, Generated>(), tries = 3): Promise<Plan> {
+export async function makePlan(c: Change, title: string, /** Without it, the change is split by file. */ ask: Ask | undefined, log: (s: string) => void, generated = new Map<string, Generated>(), tries = 3): Promise<Plan> {
   await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
+  const byFile = (attempts: number, why: true | string): Plan => { if (why !== true) log(`splitting it by file instead, because ${why}`); const p = settle(c, splitByFile(c, generated), attempts); return { ...p, pieces: apart(p.pieces.map((x) => ({ ...x, title: nameOf(c, x.units, generated) }))), byFile: why }; };
+  if (!ask) return byFile(0, true);
   const first = prompt(title, c.units, generated);
-  if (first.length > 600_000) throw new Error("This PR is too large for one planning request.");
+  if (first.length > 600_000) return byFile(0, "this PR is too large for one request to the AI");
   const ids = c.units.map((u) => u.id);
   let best: { pieces: Piece[]; bad: string[][] } | undefined, next = first, attempts = 0;
   while (attempts < tries) {
     attempts++;
-    const pieces = await ask(next, ids), gaps = coverage(pieces, c.units);
+    let pieces: Piece[];
+    try { pieces = await ask(next, ids); } catch (e) { if (!(e instanceof NoAnswer)) throw e; log(`attempt ${attempts}: ${e.message}`); break; }
+    const gaps = coverage(pieces, c.units);
     let feedback = gaps;
     if (!gaps.length) {
       const bad = newProblems(c, buildSteps(c, pieces)), count = bad.flat().length;
@@ -177,7 +182,7 @@ export async function makePlan(c: Change, title: string, ask: Ask, log: (s: stri
     log(`attempt ${attempts}: ${feedback.length} problem(s), e.g. ${feedback[0]}`);
     next = `${first}\n\nYour previous split:\n${JSON.stringify(pieces.map((p) => ({ title: p.title, units: p.units })))}\n\nIt failed these checks. Fix them by moving units, and return the complete split:\n${feedback.slice(0, 50).map((f) => "- " + f).join("\n")}`;
   }
-  if (!best) throw new Error("No split covered every change exactly once, so nothing was created.");
+  if (!best) return byFile(attempts, "the AI didn't give a split that could be used");
   // One more try at pieces that are too big, unless a single edit makes up nearly all of one.
   const size = (p: Piece) => reviewLines(p, c.units, generated);
   const excess = (ps: Piece[]) => ps.reduce((a, p) => a + Math.max(0, size(p) - LIMIT), 0);
@@ -211,7 +216,7 @@ export function settle(c: Change, pieces: Piece[], attempts: number, bad = newPr
     const [a, b] = [pieces[i], pieces[i + 1]], rank = ["low", "medium", "high"];
     const risk = rank[Math.max(rank.indexOf(a.risk), rank.indexOf(b.risk))];
     const named = [a, b].filter((p) => !p.title.startsWith(ADDED)), from = named.length ? named : [a];
-    pieces = pieces.toSpliced(i, 2, { title: from.map((p) => p.title).join(" + "), purpose: from.map((p) => p.purpose).join(" "), risk, reason: `${a.reason} ${b.reason}`, units: [...a.units, ...b.units], ...(a.about || b.about ? { about: "joined" } : {}), ...(a.read || b.read ? { bugs: [...(a.bugs ?? []), ...(b.bugs ?? [])], read: "joined" } : {}) });
+    pieces = pieces.toSpliced(i, 2, { title: from.map((p) => p.title).join(" + "), purpose: from.map((p) => p.purpose).join(" ").trim(), risk, reason: `${a.reason} ${b.reason}`.trim(), units: [...a.units, ...b.units], ...(a.about || b.about ? { about: "joined" } : {}), ...(a.read || b.read ? { bugs: [...(a.bugs ?? []), ...(b.bugs ?? [])], read: "joined" } : {}) });
     merged++; bad = newProblems(c, buildSteps(c, pieces));
   }
   return { pieces: apart(pieces), steps: buildSteps(c, pieces), merged, attempts };
