@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { git, utf8 } from "./git.ts";
+import { codeName, git, utf8 } from "./git.ts";
 import { analyze, BADGE, bugList, fetchPr, type Source } from "./report.ts";
 import { approve, describe, snapshot, unread, type Review } from "./review.ts";
 
@@ -61,7 +61,7 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
   const { rows, c, all } = r, done = rows.filter((x) => x.review?.state === "approved").length, hidden = pack(state);
   const file = (row: (typeof rows)[number], path: string) => {
     const hash = createHash("sha256").update(Buffer.from(path, "latin1")).digest("hex"), u = c.units.find((x) => x.path === path && row.units.includes(x.id))!;
-    return `- [\`${utf8(path).replace(/[`\n]/g, "")}\`](${url}/files#diff-${hash}${u.kind === "edit" && u.newCount ? `R${u.newStart}` : ""})`;
+    return `- [${codeName(path)}](${url}/files#diff-${hash}${u.kind === "edit" && u.newCount ? `R${u.newStart}` : ""})`;
   };
   /** `detail` is how many new lines to show in each piece. Below zero leaves the pieces out. */
   const build = (detail: number) => [
@@ -69,7 +69,7 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
     ...notes.flatMap((n) => [`> ${n}`, ""]),
     "| | Piece | Lines | Care | Status |", "| --- | --- | --- | --- | --- |",
     ...rows.map((x, i) => `| ${i + 1} | ${safe(x.title)} | ${x.review?.state === "changed" ? `${unread(x.review)} new of ${x.toReview}` : x.toReview} | ${BADGE[x.level].replace(" review", "")} | ${STATE[x.review?.state ?? "unreviewed"]}${x.review?.asked && x.review.state === "changed" ? " after a request" : ""} |`), "",
-    ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ")}`, ""] : []),
+    ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map(codeName).join(", ")}`, ""] : []),
     ...(detail >= 0 ? rows.flatMap((x, i) => [
       `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
       ...(x.review && x.review.state !== "unreviewed" ? describe(x.review, { max: detail, clean: safe, rest: `[See every change since it was last read](${url}/files/${x.review.from}..${c.head})` }) : []),

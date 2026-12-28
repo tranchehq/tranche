@@ -52,7 +52,7 @@ export function readChange(repo: string, base: string, head: string): Change {
       units.push({
         id: `u${units.length + 1}`, path: f.path, oldPath: f.oldPath, kind, ...(special ? { special } : {}),
         added: hs.reduce((a, h) => a + n(h[4]), 0), removed: hs.reduce((a, h) => a + n(h[2]), 0),
-        text: utf8(hs.map((h) => h[6]).join("...\n")) || "(no text diff)", context: utf8(hs[0]?.[5] ?? "").trim() || undefined,
+        text: utf8(hs.map((h) => h[6]).join("...\n")) || (f.status === "M" && f.oldMode !== f.newMode && !submodule ? `(only its mode changed, from ${f.oldMode} to ${f.newMode})` : "(no text diff)"), context: utf8(hs[0]?.[5] ?? "").trim() || undefined,
         oldStart: +(hs[0]?.[1] ?? 0), oldCount: n(hs[0]?.[2]), newStart: +(hs[0]?.[3] ?? 0), newCount: n(hs[0]?.[4]),
       });
     };

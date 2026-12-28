@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { sameProgram } from "./check.ts";
-import { git, latin1, utf8, visible } from "./git.ts";
+import { codeName, git, latin1, utf8, visible } from "./git.ts";
 import { reliesOn } from "./langs.ts";
 import { linker, named } from "./links.ts";
 import { importsMoved, isPackageList, movedPackages } from "./packages.ts";
@@ -108,6 +108,12 @@ function around(hunks: Hunk[], file: string[]): { text: string; on: boolean }[] 
   });
 }
 
+/** A file's mode, in words. */
+export const modeText = (old: string, now: string) => {
+  const word: Record<string, string> = { "100755": "it can be run as a program", "100644": "it can't be run as a program", "120000": "it's a link to another file", "160000": "it's a submodule" };
+  return `(its mode changed from ${old} to ${now}${word[now] ? `, so now ${word[now]}` : ""})`;
+};
+
 type Left = { path: string; lines: number; at: number[] };
 export type Status = {
   /** "waiting" means somebody asked for changes and the piece is still as they saw it. */
@@ -116,6 +122,8 @@ export type Status = {
   notes: string[];
   /** What the base branch changed in these files that was left out of `fresh`: how many lines, and where. */
   base?: Left[];
+  /** Lines the base branch changed that share a name with the new ones. They help in reading those, but aren't part of the PR. */
+  beside?: { path: string; at: number; text: string; lines: number }[];
   /** Files shown as they are now, because comparing them with the version that was read would be longer. */
   afresh?: string[];
   /** Changed files this piece relies on, and the pieces that show what changed in them. */
@@ -123,13 +131,13 @@ export type Status = {
   /** Who asked for changes the last time this was read, and what they said. */
   asked?: { by: string; said: string[] };
   /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
-  fresh: { unit: Unit; at: number; text: string; lines: number; /** Carries straight on from the one before it. */ on?: boolean }[];
+  fresh: { unit: Unit; at: number; text: string; lines: number; /** Carries straight on from the one before it. */ on?: boolean; /** Only the kind of file changed, like its permission to run. */ mode?: boolean }[];
   /** The version it was last read in. */
   from?: string;
 };
 
 /** Words that say nothing about whether two edits belong together. */
-const COMMON = new Set("const let var function return import from export default class new this self def for while else elif not and None null undefined true false True False async await type interface static public private protected void int string bool func pub mut use impl struct fn end begin try catch except raise throw with pass".split(" "));
+const COMMON = new Set("const let var function return import from export default class new this self def for while else elif not and None null undefined true false True False async await type interface static public private protected void int string bool func pub mut use impl struct fn end begin try catch except raise throw with pass list dict set tuple str bytes float bool object number string boolean any unknown never Any Array Promise Optional Union List Dict Set Map Record Vec Option Result Some String Error error len print println console log args kwargs cls err nil".split(" "));
 
 /** Paths whose contents differ between two versions of the repository, or null if the old one is gone. */
 function changedPaths(c: Change, old: string): string[] | null {
@@ -139,8 +147,8 @@ function changedPaths(c: Change, old: string): string[] | null {
 
 export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; gone: string[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
-  const follow = linker(c.repo, c.head), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
-  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Map<string, Left>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
+  const follow = linker(c.repo, c.head), code = (ps: Iterable<string>) => [...ps].map(codeName).join(", ");
+  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Map<string, Left>(), besides = new Map<string, { h: Hunk; id: string }[]>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
   const hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, from, to]));
   /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
   const baseEdits = (path: string, head: string): string[] => {
@@ -161,19 +169,25 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
         const id = open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id, part = hunk(h[0], from, count);
         if (same >= 0) hidden.push({ h: part, id }); else parts.get(id)!.push(part);
       }
-      // Half an edit reads like a mistake. Show the base's lines too where they share a name with new lines in the same function.
+      // Half an edit reads like a mistake. Show the base's lines too, marked as such, where they share a name with new lines in the same function.
       const news = [...parts.values()].flat(), big = news.reduce((a, h) => a + changedLines(h.body), 0) > open.reduce((a, u) => a + u.added + u.removed, 0), names = (h: Hunk) => new Set(h.body.split("\n").filter((l) => /^[-+]/.test(l)).flatMap((l) => l.match(/[A-Za-z_$][\w$]{2,}/g) ?? []).filter((w) => !COMMON.has(w)));
-      const where = (h: Hunk) => h.head.replace(/^@@.*?@@/, "").trim(), out: Left = { path, lines: 0, at: [] };
+      const where = (h: Hunk) => h.head.replace(/^@@.*?@@/, "").trim(), out: Left = { path, lines: 0, at: [] }, beside: { h: Hunk; id: string }[] = [];
       for (const { h, id } of hidden) {
         const mine = names(h), near = news.some((n) => (Math.abs(n.first - h.first) < 30 || (where(n) && where(n) === where(h))) && [...names(n)].some((w) => mine.has(w)));
-        if (near && !big) parts.get(id)!.push(h); else { out.lines += changedLines(h.body); out.at.push(h.first + (h.count ? 1 : 0)); }
+        if (near && !big) beside.push({ h, id }); else { out.lines += changedLines(h.body); out.at.push(h.first + (h.count ? 1 : 0)); }
       }
-      for (const hs of parts.values()) hs.sort((a, b) => a.first - b.first);
+      besides.set(path, beside);
       if (out.lines) fromBase.set(path, out);
       // When a push throws out much of what was read, the edits that are left can be quicker to read than what changed.
       if (big) { afresh.add(path); return null; }
       return parts;
     } catch { return null; }
+  };
+  /** Says how a file's mode changed since it was last read, if it did. */
+  const modeMove = (path: string): string => {
+    const last = approvals.findLast((a) => a.path === path), now = c.files.find((f) => f.path === path)?.newMode; if (!last || !now) return "";
+    let old = ""; try { old = git(c.repo, ["ls-tree", "-z", last.head, "--", `:(literal)${path}`]).slice(0, 6); } catch { /* that version is gone */ }
+    return /^\d{6}$/.test(old) && old !== now ? modeText(old, now) : "";
   };
   /** The unread edits of one piece, as they're shown. */
   const fresh = (units: Unit[]): Status["fresh"] => {
@@ -187,8 +201,8 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     }
     return all.map(({ unit, hunks }) => {
       if (!hunks) return { unit, at: Math.max(1, unit.newStart), text: unit.text, lines: unit.added + unit.removed };
-      const h = hunks[0], text = hunks.map((x) => shown.get(x)!.text).join("");
-      return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(h && shown.get(h)!.on ? { on: true } : {}) };
+      const h = hunks[0], text = hunks.map((x) => shown.get(x)!.text).join(""), mode = h ? "" : modeMove(unit.path);
+      return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || mode || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(mode ? { mode: true } : {}), ...(h && shown.get(h)!.on ? { on: true } : {}) };
     });
   };
   const texts = new Map<string, string | null>(), text = (head: string, path: string) => {
@@ -204,7 +218,8 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     const asked = asks.length ? { asked: { by: [...new Set(asks.map((a) => a.by))].join(", "), said: [...new Set(asks.map((a) => a.asks!))].filter(Boolean) } } : {};
     if (got.length < us.length) {
       const unread = fresh(us.filter(isOpen)), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].flatMap((x) => fromBase.get(x) ?? []);
-      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, ...(base.length ? { base } : {}), afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
+      const ids = new Set(us.map((u) => u.id)), beside = [...paths].flatMap((path) => (besides.get(path) ?? []).filter((x) => ids.has(x.id)).map(({ h }) => ({ path, at: Math.max(1, h.first + (h.count ? 1 : 0)), text: utf8(around([h], lines(c.blob(c.files.find((f) => f.path === path)!.newSha)))[0].text), lines: changedLines(h.body) })));
+      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, ...(base.length ? { base } : {}), ...(beside.length ? { beside } : {}), afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
       return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base.length ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
     }
     // The edits are identical. Now see whether code they rely on moved underneath them.
@@ -254,8 +269,10 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   // An edit that's the same as before has nothing to show, unless that's all there is.
   const news = s.fresh.filter((f) => f.lines || f.unit.kind !== "edit"), listed = news.length ? news : s.fresh;
   const text = listed.map((f, i) => (f.on && listed[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length > max;
-  const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
-  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base?.length ? [`Left out, because they only came from the base branch: ${s.base.map((b) => `${count(b.lines)} in \`${utf8(b.path).replace(/[`\n]/g, "")}\` (near line ${b.at.slice(0, 6).join(", ")}${b.at.length > 6 ? " and more" : ""})`).join("; ")}.`, ""] : []),
-    ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map((x) => `\`${utf8(x).replace(/[`\n]/g, "")}\``).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),
-    ...(cut ? [`⚠️ **${max ? "This isn't all of it" : "The new lines don't fit here"}.** ${rest}`, ""] : []), ...(max ? [fence + "diff", ...text.slice(0, max), fence, ""] : [])];
+  const mark = (ls: string[]) => "`".repeat(Math.max(3, ...(ls.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1))), fence = mark(text);
+  const side = (s.beside ?? []).map((b, i) => `${i ? "\n" : ""}${utf8(b.path)}:${b.at}\n${b.text.replace(/\n+$/, "")}`).join("\n").split("\n").map(visible), room = !cut && text.length + side.length <= max;
+  const tail = !s.beside?.length ? [] : room ? [`**From the base branch, not this PR.** The new lines share a name with ${count(s.beside.reduce((a, b) => a + b.lines, 0))} that came in with it, shown here to help you read them:`, "", mark(side) + "diff", ...side, mark(side), ""] : [`The new lines share a name with lines the base branch changed, which aren't shown: ${s.beside.map((b) => `${codeName(b.path)} near line ${b.at}`).join(", ")}.`, ""];
+  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${!unread(s) && s.fresh.some((f) => f.mode) ? "no new lines, but what kind of file it is" : `${count(unread(s))} to read`}**`, "", ...said, ...(s.base?.length ? [`Left out, because they only came from the base branch: ${s.base.map((b) => `${count(b.lines)} in ${codeName(b.path)} (near line ${b.at.slice(0, 6).join(", ")}${b.at.length > 6 ? " and more" : ""})`).join("; ")}.`, ""] : []),
+    ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map(codeName).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),
+    ...(cut ? [`⚠️ **${max ? "This isn't all of it" : "The new lines don't fit here"}.** ${rest}`, ""] : []), ...(max ? [fence + "diff", ...text.slice(0, max), fence, "", ...tail] : [])];
 }

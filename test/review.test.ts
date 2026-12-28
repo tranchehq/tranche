@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { git } from "../src/git.ts";
+import { codeName, git } from "../src/git.ts";
 import type { Piece } from "../src/plan.ts";
 import { approve, describe, edits, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
 import { buildStep, readChange, type Change } from "../src/units.ts";
@@ -156,7 +156,7 @@ test("merging the base branch doesn't add reading, but the author's own new line
   const quiet = now(merged({}), r).all[0]; assert.equal(quiet.state, "recheck"); assert.match(quiet.notes.join(), /right around them in `b\.py` changed on the base branch/);
   assert.equal(now(merged({}), approve(r, [1], "Sam", T(2), "no")).all[0].state, "waiting");
   const more = now(merged({ 5: "mine 2\n", 28: "main too\n" }), r).all[0], text = describe(more).join("\n");
-  assert.equal(more.state, "changed"); assert.equal(unread(more), 6, "the same text as a base edit, added by the author, still counts, and brings that edit with it");
+  assert.equal(more.state, "changed"); assert.equal(unread(more), 4, "the same text as a base edit, added by the author, still counts, but the base edit itself doesn't");
   assert.match(text, /\+mine 2/); assert.equal(text.match(/^\+main too$/gm)?.length, 2); assert.doesNotMatch(text, /^[-+]theirs$/m); assert.match(text, /only came from the base branch: \d+ lines? in `b\.py` \(near line /);
 });
 
@@ -184,5 +184,14 @@ test("a base edit that new lines depend on is shown with them", () => {
   const c = change({ "b.py": b({}) }, { "b.py": b({ 5: "    mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
   const save = (at: Record<number, string>, ...parents: string[]) => { const blob = git(c.repo, ["hash-object", "-w", "--stdin"], b(at)).trim(), tree = git(c.repo, ["mktree"], `100644 blob ${blob}\tb.py\n`).trim(); return git(c.repo, ["commit-tree", tree, ...parents.flatMap((x) => ["-p", x]), "-m", "x"]).trim(); };
   const main = { 15: "    role = find()\n", 27: "    other = 1\n" }, base = save(main, c.base), s = now(readChange(c.repo, base, save({ 5: "    role = None\n", ...main }, c.head, base)), r).all[0], text = describe(s).join("\n");
-  assert.match(text, /\+ {4}role = find/); assert.doesNotMatch(text, /other = 1/); assert.match(text, /2 lines in `b\.py` \(near line 29\)/); assert.equal(unread(s), 4);
+  assert.match(text, /\+ {4}role = find/); assert.doesNotMatch(text, /other = 1/); assert.match(text, /2 lines in `b\.py` \(near line 29\)/);
+  assert.equal(unread(s), 2, "lines from the base branch aren't the author's"); const [mine, theirs] = text.split("From the base branch, not this PR"); assert.doesNotMatch(mine, /find/); assert.match(theirs, /share a name with 2 lines[\s\S]*\+ {4}role = find/);
+});
+
+test("a file that only became runnable says so, and odd file names are shown whole", () => {
+  const c = change({ x: "1" }, { "r.sh": "echo\n" }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
+  const blob = c.files[0].newSha, x = git(c.repo, ["ls-tree", c.base]), tree = git(c.repo, ["mktree"], `100755 blob ${blob}\tr.sh\n${x}`).trim(), head = git(c.repo, ["commit-tree", tree, "-p", c.head, "-m", "x"]).trim();
+  const s = now(readChange(c.repo, c.base, head), r).all[0], text = describe(s).join("\n");
+  assert.equal(s.state, "changed"); assert.match(text, /no new lines, but what kind of file it is/); assert.match(text, /from 100644 to 100755, so now it can be run as a program/);
+  assert.equal(codeName("a`b.ts"), "`` a`b.ts ``"); assert.equal(codeName("a.ts"), "`a.ts`");
 });

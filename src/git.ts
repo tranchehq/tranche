@@ -33,5 +33,10 @@ export function git(repo: string, args: string[], input?: string, env: Record<st
  * direction marks can make code read differently from how it runs. They're shown as symbols instead.
  */
 export const visible = (s: string) => s.replace(/\r+(?=\n|$)/g, "").replace(/[\0-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => { const n = c.charCodeAt(0); return n < 32 ? String.fromCharCode(0x2400 + n) : `<U+${n.toString(16).toUpperCase().padStart(4, "0")}>`; });
+/** A file name as code in Markdown. One with a backtick in it needs a longer fence, or part of the name would be lost. */
+export const codeName = (path: string) => {
+  const s = utf8(path).replace(/[\r\n]+/g, " "), most = Math.max(0, ...(s.match(/`+/g) ?? []).map((x) => x.length)), pad = most ? " " : "";
+  return "`".repeat(most + 1) + pad + s + pad + "`".repeat(most + 1);
+};
 export const utf8 = (s: string) => Buffer.from(s, "latin1").toString("utf8");
 export const latin1 = (s: string) => Buffer.from(s, "utf8").toString("latin1");
