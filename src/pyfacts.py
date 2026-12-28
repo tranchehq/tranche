@@ -2,7 +2,7 @@
 import ast, builtins, hashlib, json, sys
 
 def facts(src):
-    try: tree = ast.parse(src.removeprefix("\ufeff"))
+    try: tree = ast.parse(src[1:] if src[:1] == "\ufeff" else src)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as e: return {"error": str(e) or "too complex"}
     bound, loads, imports, star = set(dir(builtins)) | {"__file__", "__name__", "__path__", "__class__"}, set(), [], False
     uses, passes, runtime = [], [], False  # what it loads, and what others can get through it
@@ -24,8 +24,8 @@ def facts(src):
         elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): bound.add(n.name)
         elif isinstance(n, ast.arg): bound.add(n.arg)
         elif isinstance(n, ast.ExceptHandler) and n.name: bound.add(n.name)
-        elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name: bound.add(n.name)
-        elif isinstance(n, ast.MatchMapping) and n.rest: bound.add(n.rest)
+        elif type(n).__name__ in ("MatchAs", "MatchStar") and n.name: bound.add(n.name)
+        elif type(n).__name__ == "MatchMapping" and n.rest: bound.add(n.rest)
         elif type(n).__name__ in ("TypeVar", "ParamSpec", "TypeVarTuple"): bound.add(n.name)
         elif isinstance(n, ast.Import):
             for a in n.names:

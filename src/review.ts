@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { sameProgram } from "./check.ts";
-import { codeName, git, latin1, utf8, visible } from "./git.ts";
+import { codeName, git, latin1, literal, utf8, visible } from "./git.ts";
 import { version as versionOf } from "./files.ts";
 import { linker, named, remapped } from "./links.ts";
 import { covers, importsMoved, movedPackages } from "./packages.ts";
@@ -155,6 +156,16 @@ export type Status = {
 /** Words that say nothing about whether two edits belong together. */
 const COMMON = new Set("const let var function return import from export default class new this self def for while else elif not and None null undefined true false True False async await type interface static public private protected void int string bool func pub mut use impl struct fn end begin try catch except raise throw with pass list dict set tuple str bytes float bool object number string boolean any unknown never Any Array Promise Optional Union List Dict Set Map Record Vec Option Result Some String Error error len print println console log args kwargs cls err nil".split(" "));
 
+/** Merges two sets of edits to one file the way Git does. Null if they touch the same place. */
+function mergeText(ours: string, base: string, theirs: string): string | null {
+  if (ours === base || ours === theirs) return theirs;
+  const dir = mkdtempSync(join(tmpdir(), "tranche-merge-"));
+  try {
+    const at = [ours, base, theirs].map((s, i) => { const f = join(dir, `${i}`); writeFileSync(f, Buffer.from(s, "latin1")); return f; });
+    return git(dir, ["merge-file", "-p", "-q", ...at]);
+  } catch { return null; } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 /** Paths whose contents differ between two versions of the repository, or null if the old one is gone. */
 function changedPaths(c: Change, old: string): string[] | null {
   if (old === c.head) return [];
@@ -165,25 +176,62 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
   const follow = linker(c.repo, c.head), code = (ps: Iterable<string>) => [...ps].map(codeName).join(", ");
   const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Map<string, Left>(), besides = new Map<string, { h: Hunk; id: string }[]>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
-  const hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, from, to]));
-  /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
-  const baseEdits = (path: string, { head, base }: Mark): string[] => {
-    try { const was = base ?? git(c.repo, ["merge-base", head, c.base]).trim(); return was === c.base ? [] : hunksOf(`${was}:${path}`, `${c.base}:${path}`).map((h) => h[6]); } catch { return []; }
+  /** The newest mark on a version of a file that was read completely, if there is one. */
+  const lastRead = (path: string): Mark | undefined => {
+    const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1);
+    return last && (last.whole || seen.filter((a) => a.head === last.head).length === last.of) ? last : undefined;
+  };
+  const save = (text: string) => git(c.repo, ["hash-object", "-w", "--stdin"], text).trim(), hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, "--text", from, to]));
+  const isBinary = (text: string) => text.slice(0, 8000).includes("\0");
+  /** What the base branch had in a file when it was last read, and what it has now. Undefined if that can't be told, and null for no such file. */
+  const bases = (path: string, { head, base }: Mark): { was: string | null; now: string | null } | undefined => {
+    const before = c.files.find((f) => f.path === path)?.oldPath, get = (rev: string) => text(rev, path) ?? (before ? text(rev, before) : null);
+    try { return { was: get(base ?? git(c.repo, ["merge-base", head, c.base]).trim()), now: get(c.base) }; } catch { return undefined; }
+  };
+  /** The version that was read, with everything the base branch did since merged in. Null if they changed the same place, or if it can't be told. */
+  const merged = (read: string, b: ReturnType<typeof bases>): string | null => {
+    if (!b) return null;
+    if (b.was === b.now) return read;
+    return b.was === null || b.now === null ? null : mergeText(read, b.was, b.now);
   };
   /** What differs from the last version of a file that was read completely, shared out among its unread edits. Null if there was none. */
   const compare = (path: string): Map<string, Hunk[]> | null => {
-    const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1), open = c.units.filter((u) => u.path === path && isOpen(u));
-    if (!last || (!last.whole && seen.filter((a) => a.head === last.head).length !== last.of)) return null;
+    const last = lastRead(path), open = c.units.filter((u) => u.path === path && isOpen(u));
+    if (!last) return null;
     try {
-      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last), parts = new Map<string, Hunk[]>(open.map((u) => [u.id, []])), hidden: { h: Hunk; id: string }[] = [];
-      if (!hunks.length && last.blob !== es.get(open[0].id)!.blob) return null;
-      for (const h of hunks) {
-        const count = +(h[4] ?? 1), from = +h[3], to = from + Math.max(0, +(h[4] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
-        // Merging or rebasing brings in edits the PR didn't make. Leave out the ones that match exactly and touch none of the PR's lines.
-        let same = theirs.indexOf(h[6]);
-        if (same >= 0 && !c.units.some((u) => u.path === path && gap(u) === 0)) theirs.splice(same, 1); else same = -1;
-        const id = open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id, part = hunk(h[0], from, count);
-        if (same >= 0) hidden.push({ h: part, id }); else parts.get(id)!.push(part);
+      const id = es.get(open[0].id)!.blob, now = c.blob(id), seen = c.blob(last.blob), parts = new Map<string, Hunk[]>(open.map((u) => [u.id, []])), hidden: { h: Hunk; id: string }[] = [];
+      if (isBinary(now) || isBinary(seen)) return null;
+      const from = (h: RegExpExecArray) => +h[3], size = (h: RegExpExecArray) => +(h[4] ?? 1), whole = (u: Unit) => hunk(latin1(u.text), u.newStart, u.newCount);
+      const gap = (u: Unit, first: number, count: number) => Math.max(0, u.newStart - (first + Math.max(0, count - 1)), first - (u.newStart + Math.max(0, u.newCount - 1)));
+      const nearest = (first: number, count: number) => open.reduce((a, u) => (gap(u, first, count) < gap(a, first, count) ? u : a)).id;
+      const base = bases(path, last), want = merged(seen, base);
+      if (want !== null) {
+        // Anything that isn't what a plain merge gives is the author's doing. That includes putting back a line the base branch had changed.
+        const mid = want === seen ? last.blob : save(want), theirs = hunksOf(mid, id);
+        for (const h of theirs) parts.get(nearest(from(h), size(h)))!.push(hunk(h[0], from(h), size(h)));
+        for (const h of want === seen ? [] : hunksOf(last.blob, mid)) {
+          const top = from(h), end = top + Math.max(1, size(h)), at = (o: RegExpExecArray) => ({ top: +o[1], end: +o[1] + Math.max(1, +(o[2] ?? 1)) });
+          // Where the author changed it again, the lines above already show both.
+          if (theirs.some((o) => at(o).top < end && top < at(o).end)) continue;
+          const first = top + theirs.reduce((a, o) => (at(o).top < top ? a + size(o) - +(o[2] ?? 1) : a), 0);
+          hidden.push({ h: hunk(h[0], first, size(h)), id: nearest(first, size(h)) });
+        }
+      } else {
+        const left = base ? hunksOf(save(base.was ?? ""), save(base.now ?? "")).map((h) => h[6]) : [];
+        for (const h of hunksOf(last.blob, id)) {
+          // Leave out the base's edits that match exactly and touch none of the PR's lines.
+          let same = left.indexOf(h[6]);
+          if (same >= 0 && !c.units.some((u) => u.path === path && gap(u, from(h), size(h)) === 0)) left.splice(same, 1); else same = -1;
+          const part = { h: hunk(h[0], from(h), size(h)), id: nearest(from(h), size(h)) };
+          if (same >= 0) hidden.push(part); else parts.get(part.id)!.push(part.h);
+        }
+        // Both sides changed the same place, and the author chose what stays. Show an edit in full if it isn't one that was read, or if it
+        // takes out lines that the reader never saw.
+        const known = new Set([...lines(seen), ...lines(base?.was ?? "")]), read = new Set(base ? hunksOf(save(base.was ?? ""), last.blob).map((h) => h[6]) : []);
+        for (const u of open) {
+          const mine = parts.get(u.id)!, body = latin1(u.text), unseen = !!base && lines(body).some((l) => l[0] === "-" && !known.has(l.slice(1)));
+          if (["edit", "new"].includes(u.kind) && (unseen || (!mine.length && !read.has(body)))) parts.set(u.id, [whole(u), ...mine.filter((h) => gap(u, h.first + (h.count ? 1 : 0), h.count) > 0)].sort((a, b) => a.first - b.first));
+        }
       }
       // Half an edit reads like a mistake. Show the base's lines too, marked as such, where they share a name with new lines in the same function.
       const news = [...parts.values()].flat(), big = news.reduce((a, h) => a + changedLines(h.body), 0) > open.reduce((a, u) => a + u.added + u.removed, 0), names = (h: Hunk) => new Set(h.body.split("\n").filter((l) => /^[-+]/.test(l)).flatMap((l) => l.match(/[A-Za-z_$][\w$]{2,}/g) ?? []).filter((w) => !COMMON.has(w)));
@@ -202,7 +250,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
   /** Says how a file's mode changed since it was last read, if it did. */
   const modeMove = (path: string): string => {
     const last = approvals.findLast((a) => a.path === path), now = c.files.find((f) => f.path === path)?.newMode; if (!last || !now) return "";
-    let old = ""; try { old = git(c.repo, ["ls-tree", "-z", last.head, "--", `:(literal)${path}`]).slice(0, 6); } catch { /* that version is gone */ }
+    let old = ""; try { old = git(c.repo, ["ls-tree", "-z", last.head, "--", literal(path)]).slice(0, 6); } catch { /* that version is gone */ }
     return /^\d{6}$/.test(old) && old !== now ? modeText(old, now) : "";
   };
   /** The unread edits of one piece, as they're shown. */
@@ -247,7 +295,12 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       if (!paths) return { state: "recheck", notes: ["the approved version is no longer available to compare with"], fresh: [] };
       paths.forEach((x) => moved.add(x));
     }
-    const own = [...mine].filter((x) => moved.has(x)), others = [...moved].filter((x) => !mine.has(x)), used = new Set<string>();
+    // An edit can be moved to another place that looks the same, such as a second copy of a function.
+    const shifted = [...mine].filter((path) => {
+      const last = lastRead(path), units = c.units.filter((u) => u.path === path); if (!moved.has(path) || !last || units.some(isOpen) || last.of !== units.length || units[0].kind !== "edit") return false;
+      const want = merged(c.blob(last.blob), bases(path, last)); return want !== null && want !== c.blob(es.get(units[0].id)!.blob);
+    });
+    const own = [...mine].filter((x) => moved.has(x) && !shifted.includes(x)), others = [...moved].filter((x) => !mine.has(x)), used = new Set<string>();
     const links = follow(mine, others); for (const x of links.used.keys()) used.add(x);
     for (const path of mine) {
       const src = contents.get(path) ?? "", isModule = (o: string) => [c.head, ...heads].some((h) => at(h).mode(o) === "160000");
@@ -266,15 +319,21 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       for (const path of mine) for (const n of importsMoved(path, contents.get(path) ?? "", list, names)) packs.set(n, (packs.get(n) ?? new Set()).add(list));
     }
     const name = (x: string) => { const via = links.used.get(x); return code([x]) + (via ? ` (through ${code([via])})` : ""); };
-    const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${[...used].map(name).join(", ")}, which changed`] : []), ...(packs.size ? [`it imports ${code(packs.keys())}, whose version changed`] : []), ...(used.size || packs.size ? [] : links.unsure.map((x) => `${x}, so Tranche can't tell if what it needs changed`))];
-    const because = [...new Set([...own, ...used, ...[...packs.values()].flatMap((x) => [...x])])];
+    const notes = [...(shifted.length ? [`they are now in another place in ${code(shifted)}`] : []), ...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${[...used].map(name).join(", ")}, which changed`] : []), ...(packs.size ? [`it imports ${code(packs.keys())}, whose version changed`] : []), ...(used.size || packs.size ? [] : links.unsure.map((x) => `${x}, so Tranche can't tell if what it needs changed`))];
+    const because = [...new Set([...shifted, ...own, ...used, ...[...packs.values()].flatMap((x) => [...x])])];
     if (asks.length) return { state: "waiting", notes, fresh: [], because, ...asked };
     const blind = [...mine].filter(unfollowed), over = [...new Set(got.map((a) => a.over).filter(Boolean))];
     return notes.length ? { state: "recheck", notes, fresh: [], because } : { state: "approved", ...(others.length && blind.length ? { blind } : {}), ...([...mine].some((p) => tooMany(p, others)) ? { many: others.length } : {}), notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
   });
   for (const s of out) if (s.because?.length) s.see = out.flatMap((o, i) => (o !== s && o.fresh.some((f) => s.because!.includes(f.unit.path)) ? [i + 1] : []));
   const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));
-  return { pieces: out, gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && !open.has(a.path)).map((a) => a.path))] };
+  /** Whether an edit was taken out where nothing shows it: its file has other unread edits, and wasn't read completely. */
+  const lost = (a: Mark) => {
+    if (diffs.get(a.path) || afresh.has(a.path)) return false;
+    const mates = approvals.filter((m) => m.path === a.path && m.piece === a.piece), last = mates.at(-1)!.head, i = pieces.findIndex((p) => p.title === a.piece);
+    return a.head === last && mates.filter((m) => m.head === last && !now.has(m.print)).length > c.units.filter((u) => u.path === a.path && isOpen(u) && !!pieces[i]?.units.includes(u.id)).length;
+  };
+  return { pieces: out, gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && (!open.has(a.path) || lost(a))).map((a) => a.path))] };
 }
 
 const count = (n: number) => `${n} line${n === 1 ? "" : "s"}`;

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { git, utf8 } from "./git.ts";
+import { git, latin1, literal, utf8 } from "./git.ts";
 
 export type Unit = {
   id: string; path: string; added: number; removed: number;
@@ -45,8 +45,13 @@ export function readChange(repo: string, base: string, head: string): Change {
   for (const f of files) {
     const submodule = [f.oldMode, f.newMode].includes(MODULE);
     const paths = f.oldPath ? [f.oldPath, f.path] : [f.path];
-    const diff = git(repo, ["diff", ...DIFF, "-M", base, head, "--", ...paths.map((p) => `:(literal)${p}`)]);
-    const hunks = hunksIn(diff), special = [LINK, MODULE].includes(f.newMode) || (/[MRT]/.test(f.status) && f.oldMode !== f.newMode);
+    // A name that isn't valid text can't be passed to Git, so its contents are compared instead.
+    const odd = !submodule && paths.some((p) => latin1(utf8(p)) !== p), id = (sha: string) => (/^0+$/.test(sha) ? git(repo, ["hash-object", "-w", "--stdin"], "").trim() : sha);
+    const diff = (...more: string[]) => hunksIn(git(repo, ["diff", ...DIFF, ...more, ...(odd ? [id(f.oldSha), id(f.newSha)] : ["-M", base, head, "--", ...paths.map(literal)])]));
+    let hunks = diff();
+    // A PR can add a .gitattributes that tells Git to treat code as binary, which would hide it here.
+    if (!hunks.length && !submodule && f.oldSha !== f.newSha && ![f.oldSha, f.newSha].some((sha) => blob(sha).slice(0, 8000).includes("\0"))) hunks = diff("--text");
+    const special = [LINK, MODULE].includes(f.newMode) || (/[MRT]/.test(f.status) && f.oldMode !== f.newMode);
     const push = (kind: Unit["kind"], hs: typeof hunks) => {
       const n = (s: string | undefined) => (s === undefined ? 1 : +s);
       units.push({

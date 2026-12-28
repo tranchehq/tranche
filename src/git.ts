@@ -40,3 +40,5 @@ export const codeName = (path: string) => {
 };
 export const utf8 = (s: string) => Buffer.from(s, "latin1").toString("utf8");
 export const latin1 = (s: string) => Buffer.from(s, "utf8").toString("latin1");
+/** A path as an argument for Git. Paths are held as bytes, and arguments are text, so "prüfung.py" would otherwise match nothing. */
+export const literal = (path: string) => `:(literal)${utf8(path)}`;
