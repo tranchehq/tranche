@@ -204,7 +204,7 @@ async function main() {
   writeFileSync(file + ".md", md);
   writeFileSync(file + ".json", JSON.stringify({ source: src, attempts: plan.attempts, merged: plan.merged, seconds: (Date.now() - t0) / 1000, pieces: rows }, null, 2));
   // Keep this version so a later push can be compared with it, even after a force-push.
-  git(c.repo, ["update-ref", `refs/tranche/seen/${c.head}`, c.head]);
+  for (const x of [c.head, c.base]) git(c.repo, ["update-ref", `refs/tranche/seen/${x}`, x]);
   save(saved, { ...snapshot(c, plan.pieces, approvals), title: src.title, commits: rows.map((r) => r.commit) });
   console.log(md);
   const what = positionals[0] ?? src.from, open = rows.flatMap((r, i) => (["approved", "waiting"].includes(r.review?.state ?? "") ? [] : [i + 1]));

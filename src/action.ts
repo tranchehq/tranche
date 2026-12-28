@@ -138,7 +138,7 @@ export async function run({ api, repo, number, server = "https://github.com", fe
 
   if (!review) return "no plan shared yet";
   const src = fetch(url);
-  for (const head of new Set(review.approvals.map((a) => a.head))) {
+  for (const head of new Set(review.approvals.flatMap((a) => [a.head, ...(a.base ? [a.base] : [])]))) {
     try { git(src.repo, ["fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", head]); } catch { /* a missing version is reported as "check again" */ }
   }
   let cfg = {}; try { cfg = JSON.parse(utf8(git(src.repo, ["show", `${src.base}:tranche.json`]))); } catch { /* optional */ }

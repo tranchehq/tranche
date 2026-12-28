@@ -15,6 +15,8 @@ type Edit = { print: string; path: string; at: number; blob: string; /** How man
 /** One edit somebody read, and what they decided. */
 type Mark = Edit & {
   head: string; by: string; when: string; piece: string;
+  /** Where the PR left its base branch in that version. A PR is downloaded without its history, so Git can't work this out later. */
+  base?: string;
   /** Set when they asked for changes instead of approving, with what they said. */
   asks?: string;
   /** Set when an approval replaced someone else's request for changes. */
@@ -24,7 +26,7 @@ type Mark = Edit & {
 };
 type SavedPiece = Omit<Piece, "units"> & { edits: Edit[] };
 /** `approvals` holds every mark, including requests for changes. `commits` are the pieces as last reported, on this computer. */
-export type Review = { head: string; pieces: SavedPiece[]; approvals: Mark[]; commits?: string[]; title?: string };
+export type Review = { head: string; base?: string; pieces: SavedPiece[]; approvals: Mark[]; commits?: string[]; title?: string };
 
 export const load = (file: string): Review | undefined => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined);
 export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file + ".new", JSON.stringify(r, null, 1)); renameSync(file + ".new", file); }
@@ -54,7 +56,7 @@ export const outdated = (p: Piece, es: Map<string, Edit>) => !!p.about && p.abou
 
 export function snapshot(c: Change, pieces: Piece[], approvals: Mark[] = []): Review {
   const es = edits(c);
-  return { head: c.head, approvals, pieces: pieces.map(({ units, ...p }) => { const mine = units.map((id) => es.get(id)!); return { ...p, about: p.about ?? digest(mine), edits: mine }; }) };
+  return { head: c.head, base: c.base, approvals, pieces: pieces.map(({ units, ...p }) => { const mine = units.map((id) => es.get(id)!); return { ...p, about: p.about ?? digest(mine), edits: mine }; }) };
 }
 
 /** Records a decision on what the last report showed, never on something pushed since. `asks` means it needs changes. */
@@ -64,7 +66,7 @@ export function approve(r: Review, numbers: number[], by: string, when: string, 
   const old = new Map(r.approvals.map((a) => [a.print, a])), all = r.pieces.flatMap((p) => p.edits), now = new Set(all.map((e) => e.print));
   const fresh = [...new Set(numbers)].flatMap((n) => r.pieces[n - 1].edits.map((e): Mark => {
     const was = old.get(e.print), over = asks === undefined && was ? (was.asks !== undefined && was.by !== by ? was.by : was.over) : undefined;
-    return { ...e, head: r.head, by, when, piece: r.pieces[n - 1].title, ...(asks === undefined ? {} : { asks }), ...(over ? { over } : {}) };
+    return { ...e, head: r.head, ...(r.base ? { base: r.base } : {}), by, when, piece: r.pieces[n - 1].title, ...(asks === undefined ? {} : { asks }), ...(over ? { over } : {}) };
   }));
   const mine = new Set(fresh.map((e) => e.print)), kept = r.approvals.filter((a) => !mine.has(a.print)), read = new Set([...kept.map((a) => a.print), ...mine]);
   const whole = new Set([...new Set(fresh.map((e) => e.path))].filter((path) => all.every((e) => e.path !== path || read.has(e.print))));
@@ -163,15 +165,15 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
   const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Map<string, Left>(), besides = new Map<string, { h: Hunk; id: string }[]>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
   const hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, from, to]));
   /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
-  const baseEdits = (path: string, head: string): string[] => {
-    try { const was = git(c.repo, ["merge-base", head, c.base]).trim(); return was === c.base ? [] : hunksOf(`${was}:${path}`, `${c.base}:${path}`).map((h) => h[6]); } catch { return []; }
+  const baseEdits = (path: string, { head, base }: Mark): string[] => {
+    try { const was = base ?? git(c.repo, ["merge-base", head, c.base]).trim(); return was === c.base ? [] : hunksOf(`${was}:${path}`, `${c.base}:${path}`).map((h) => h[6]); } catch { return []; }
   };
   /** What differs from the last version of a file that was read completely, shared out among its unread edits. Null if there was none. */
   const compare = (path: string): Map<string, Hunk[]> | null => {
     const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1), open = c.units.filter((u) => u.path === path && isOpen(u));
     if (!last || (!last.whole && seen.filter((a) => a.head === last.head).length !== last.of)) return null;
     try {
-      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last.head), parts = new Map<string, Hunk[]>(open.map((u) => [u.id, []])), hidden: { h: Hunk; id: string }[] = [];
+      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last), parts = new Map<string, Hunk[]>(open.map((u) => [u.id, []])), hidden: { h: Hunk; id: string }[] = [];
       if (!hunks.length && last.blob !== es.get(open[0].id)!.blob) return null;
       for (const h of hunks) {
         const count = +(h[4] ?? 1), from = +h[3], to = from + Math.max(0, +(h[4] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
@@ -289,7 +291,7 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   const mark = (ls: string[]) => "`".repeat(Math.max(3, ...(ls.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1))), fence = mark(text);
   const side = (s.beside ?? []).map((b, i) => `${i ? "\n" : ""}${utf8(b.path)}:${b.at}\n${b.text.replace(/\n+$/, "")}`).join("\n").split("\n").map(visible), room = !cut && text.length + side.length <= max;
   const tail = !s.beside?.length ? [] : room ? [`**From the base branch, not this PR.** The new lines share a name with ${count(s.beside.reduce((a, b) => a + b.lines, 0))} that came in with it, shown here to help you read them:`, "", mark(side) + "diff", ...side, mark(side), ""] : [`The new lines share a name with lines the base branch changed, which aren't shown: ${s.beside.map((b) => `${codeName(b.path)} near line ${b.at}`).join(", ")}.`, ""];
-  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${!unread(s) && s.fresh.some((f) => f.mode) ? "no new lines, but what kind of file it is" : `${count(unread(s))} to read`}**`, "", ...said, ...(s.base?.length ? [`Left out, because they only came from the base branch: ${s.base.map((b) => `${count(b.lines)} in ${codeName(b.path)} (near line ${b.at.slice(0, 6).join(", ")}${b.at.length > 6 ? " and more" : ""})`).join("; ")}.`, ""] : []),
+  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${!unread(s) && s.fresh.some((f) => f.mode) ? "no new lines, but what kind of file it is" : !unread(s) ? "a file that can't be shown as lines, so open it to compare" : `${count(unread(s))} to read`}**`, "", ...said, ...(s.base?.length ? [`Left out, because they only came from the base branch: ${s.base.map((b) => `${count(b.lines)} in ${codeName(b.path)} (near line ${b.at.slice(0, 6).join(", ")}${b.at.length > 6 ? " and more" : ""})`).join("; ")}.`, ""] : []),
     ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map(codeName).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),
     ...(cut ? [`⚠️ **${max ? "This isn't all of it" : "The new lines don't fit here"}.** ${rest}`, ""] : []), ...(max ? [fence + "diff", ...text.slice(0, max), fence, "", ...tail] : [])];
 }

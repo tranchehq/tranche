@@ -194,6 +194,8 @@ test("a file that only became runnable says so, and odd file names are shown who
   const blob = c.files[0].newSha, x = git(c.repo, ["ls-tree", c.base]), tree = git(c.repo, ["mktree"], `100755 blob ${blob}\tr.sh\n${x}`).trim(), head = git(c.repo, ["commit-tree", tree, "-p", c.head, "-m", "x"]).trim();
   const s = now(readChange(c.repo, c.base, head), r).all[0], text = describe(s).join("\n");
   assert.equal(s.state, "changed"); assert.match(text, /no new lines, but what kind of file it is/); assert.match(text, /from 100644 to 100755, so now it can be run as a program/);
+  const b = change({ x: "1" }, { "p.png": Buffer.from([137, 0, 1]) }), seen = approve(snapshot(b, byFile(b)), [1], "Sam", T(1)), other = change({ x: "1" }, { "p.png": Buffer.from([137, 0, 2]) });
+  assert.match(describe(now(other, seen).all[0])[0], /can't be shown as lines/);
   assert.equal(codeName("a`b.ts"), "`` a`b.ts ``"); assert.equal(codeName("a.ts"), "`a.ts`");
 });
 
@@ -203,4 +205,12 @@ test("something the base branch changed counts in every language, and unreadable
   const c = change({ ...START, ...u(1) }, mine), r = approve(snapshot(c, byFile(c)), [1, 2], "Sam", T(1)), after = push(c, { ...mine, "a.py": null, "b.py": null, "use.py": null }, u(2)), s = now(after, r);
   assert.equal(s.state["a/a.go"], "recheck"); assert.match(s.all[Object.keys(s.state).indexOf("a/a.go")].notes.join(), /it uses `u\/u\.go`/);
   const kt = describe(s.all.find((x) => x.state === "approved")!)[0]; assert.match(kt, /Tranche can't follow what `a\.kt` uses, so that wasn't checked/); assert.doesNotMatch(kt, /directly uses/);
+});
+
+test("the base branch's edits are told apart without any history, as in a downloaded PR", () => {
+  const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join(""), START_B = { "b.py": b({}) };
+  const c = change(START_B, { "b.py": b({ 5: "mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1)), main = { 20: "from main\n", 22: "main too\n" };
+  // `push` makes commits with no parents, so Git can't find where they meet.
+  const next = push(c, { "a.py": null, "use.py": null, "b.py": b({ 5: "mine 2\n", ...main }) }, { "a.py": null, "use.py": null, "b.py": b(main) }), s = now(next, r).all[0], text = describe(s).join("\n");
+  assert.throws(() => git(c.repo, ["merge-base", c.head, next.base])); assert.equal(unread(s), 2); assert.match(text, /only came from the base branch: 4 lines in `b\.py`/); assert.doesNotMatch(text, /^\+from main/m);
 });
