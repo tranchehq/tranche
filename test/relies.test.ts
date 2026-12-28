@@ -73,7 +73,6 @@ test("methods and types are followed when nothing imports them by name", () => {
   yes("C++, another file name", { "m.cpp": `#include "s.h"\nvoid r(S& s) { s.go(); }\n`, "s_go.cpp": `#include "s.h"\nvoid S::go() {}\n` });
   const mail = { "M.php": "<?php\nnamespace App\\Services;\nclass Mailer {}\n" }, php = (body: string) => ({ "U.php": `<?php\nnamespace App\\Web;\n${body}\n`, ...mail });
   yes("PHP in full", php("new \\App\\Services\\Mailer();")); yes("PHP, an imported namespace", php("use App\\Services;\nnew Services\\Mailer();")); no("PHP, another namespace", php("new \\Other\\Mailer();"));
-  yes("Java, a name somebody made up", { "a/A.java": "package a;\nclass A { int f(R r) { return r.find().chargeCard(); } }\n", "b/B.java": "package b;\npublic class B { public int chargeCard() { return 1; } }\n" });
 });
 
 test("paths to other folders are followed", () => {

@@ -223,6 +223,7 @@ test("a push that undoes or weakens the base branch's change shows it, however i
   const some = after({ 12: "safe\n", 20: "check(user)\n" }, { 5: "mine\n", 12: "safe\n" }); assert.match(some.text, /^-check\(user\)$/m); assert.doesNotMatch(some.text, /^[+-]safe/m);
   const weak = after({ 20: "check(user)\n" }, { 5: "mine\n", 20: "check(None)\n" }); assert.match(weak.text, /^-check\(user\)\n\+check\(None\)$/m);
   const beside = after({ 6: "check(user)\n" }, { 5: "mine\n" }); assert.match(beside.text, /^-check\(user\)$/m);
+  const third = after({ 5: "check(user)\n" }, { 5: "other\n" }); assert.match(third.text, /^-check\(user\)\n\+other$/m, "a conflict settled in a third way");
   const kept = after({ 20: "check(user)\n" }, { 5: "mine\n", 20: "check(user)\n" }); assert.equal(kept.state, "recheck"); assert.doesNotMatch(kept.text, /check\(user\)/);
 });
 

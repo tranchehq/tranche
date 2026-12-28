@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { codeOnly } from "./comments.ts";
 
-import { distinct, langOf, namesFor, reliesOn, type Names } from "./langs.ts";
+import { langOf, namesFor, reliesOn, type Names } from "./langs.ts";
 
 /** One version of the repository. `text` is null for a file that isn't in it. */
 export type Version = { files: () => string[]; text: (path: string) => string | null; /** Gets many at once, so `text` is quick. */ ready: (paths: string[]) => void; /** Whether `text` already has this one. */ got?: (path: string) => boolean };
@@ -177,7 +177,6 @@ export function finder(v: Version) {
     return outer(on).some((d) => lost.has(d)) || n.files.length ? undefined : false;
   };
 
-  const NAMED = new Set(["java", "cs", "php", "rb"]);
   const RULES: Record<string, ((path: string, n: Names, src: string, o: string, on: Names) => boolean | undefined) | undefined> = { go, java, cs, cpp, php, rust };
   /** What the file `path` with the text `src` relies on, out of the changed files `others`. */
   return (path: string, src: string, others: string[]): string[] => {
@@ -189,12 +188,7 @@ export function finder(v: Version) {
     v.ready(pool);
     const guess = new Set(reliesOn(path, pool, new Map([[path, src], ...pool.map((o): [string, string | null] => [o, v.text(o)])]))), rule = RULES[lang], n = names(path, src);
     // A rule that knows for sure wins over matching by name alone.
-    // A method name somebody made up, like `chargeCard`, is enough to tell even when nothing names the type it's on.
-    const called = NAMED.has(lang) ? new Set([...src.matchAll(/(?:\.|->|&\.)\s*(\w+)/g)].map((m) => m[1]).filter(distinct)) : new Set<string>();
-    return pool.filter((o) => {
-      const on = n && names(o, v.text(o)), known = on && rule ? rule(path, n, src, o, on) : undefined;
-      return known || (known ?? guess.has(o)) || (!!on && on.defs.some((d) => d.member && called.has(d.name)));
-    });
+    return pool.filter((o) => { const on = rule && n && names(o, v.text(o)); return (on ? rule(path, n, src, o, on) : undefined) ?? guess.has(o); });
   };
 }
 

@@ -219,7 +219,7 @@ export function namesFor(contents: Map<string, string | null>): Map<string, Name
  * One plain word like `calls` can belong to anything. `pickNearest` or `pick_nearest` is a name somebody made up.
  */
 const USUAL = new Set("tostring to_string to_str to_s to_a to_h as_str as_ref as_mut is_empty isempty hashcode getname setname getid getvalue setvalue gettype getkey setup teardown movenext getenumerator".split(" "));
-export const distinct = (name: string) => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name) && !USUAL.has(name.toLowerCase());
+const distinct = (name: string) => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name) && !USUAL.has(name.toLowerCase());
 
 /** The place a bare name is looked up: Go's folder, Java's and PHP's package, one file in Rust, anywhere in the rest. */
 const scope = (lang: string, path: string, n: Names) => (lang === "go" ? posix.dirname(path) + ":" + n.pkg : lang === "java" || lang === "php" ? n.pkg : lang === "rust" ? path : "");
