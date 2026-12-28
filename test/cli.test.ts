@@ -22,6 +22,8 @@ test("a review from the first split to the last approval, on a local branch", ()
   tranche("approve", ...at, "1"); assert.match(tranche("changes", ...at, "2", "--note", "wrong number").all, /Asked for changes in 2/);
   save({ "b.txt": "b3\n" }, "Fix review comments");
   assert.doesNotMatch(tranche("--version").all, /newer commits/); const late = tranche("approve", ...at, "1"); assert.equal(late.status, 0); assert.match(late.all, /There are newer commits.*This marks the version you split/, "approving an older version says so");
+  assert.match(tranche("--repo", repo, "--head", "nope", "--base", "main").all, /no branch or commit called nope here/); assert.match(tranche(...at, "--base", "nope").all, /called nope here/);
+  const loose = git("commit-tree", "HEAD^{tree}", "-m", "x").stdout.trim(); assert.match(tranche("--repo", repo, "--head", "feat/x", "--base", loose).all, /no commit in common.*--unshallow/);
   for (const [typo, meant] of [["aprove", "approve"], ["chnages", "changes"], ["shows", "show"]]) assert.match(tranche(typo, "main..feat/x", "1").all, new RegExp(`no command "${typo}".*Did you mean: tranche ${meant}`)); assert.match(tranche("hello").all, /no command "hello".*--help/);
 
   extra = { NO_ADVICE: "1" }; const second = report(); assert.match(second.all, /couldn't get new advice/); assert.match(second.stdout, /^# Add the thing/, "the title stays"); assert.match(second.stdout, /1 still approved.*1 changed \(2 lines to read; 1 piece you sent back\)/); assert.match(second.stdout, /> wrong number[\s\S]*-b2\n\+b3/);

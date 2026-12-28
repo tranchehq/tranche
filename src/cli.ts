@@ -170,8 +170,11 @@ async function main() {
   const t0 = Date.now();
   log("reading the change");
   const src = positionals[0] ? fetchPr(positionals[0]) : (() => {
-    const head = git(v.repo!, ["rev-parse", `${v.head}^{commit}`]).trim();
-    const base = git(v.repo!, ["merge-base", v.base!, head]).trim(), name = "local-" + v.head!.replace(/[^\w.-]+/g, "-");
+    const head = ((): string => { try { return git(v.repo!, ["rev-parse", "--verify", `${v.head}^{commit}`]).trim(); } catch { throw new Error(`there's no branch or commit called ${v.head} here.`); } })();
+    const base = ((): string => {
+      try { git(v.repo!, ["rev-parse", "--verify", `${v.base}^{commit}`]); } catch { throw new Error(`there's no branch or commit called ${v.base} here.`); }
+      try { return git(v.repo!, ["merge-base", v.base!, head]).trim(); } catch { throw new Error(`${v.base} and ${v.head} have no commit in common here. If this copy was cloned with --depth, run git fetch --unshallow first.`); }
+    })(), name = "local-" + v.head!.replace(/[^\w.-]+/g, "-");
     // The first commit says what a branch is for. The last one is often just "fix review comments".
     const title = utf8(git(v.repo!, ["log", "--reverse", "--first-parent", "--format=%s", `${base}..${head}`]).split("\n")[0]) || v.head!;
     return { repo: v.repo!, base, head, title, label: `${name}-${head.slice(0, 8)}`, from: range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --head ${quote(v.head!)}`, replaces: new RegExp(`^tranche/${name.replaceAll(".", "\\.")}-[0-9a-f]{8}/\\d+$`) };
