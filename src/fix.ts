@@ -90,14 +90,15 @@ export const claudeFixer = (to: Choice): Fixer => (prompt, dir) => new Promise((
 
 /** Has the AI fix a copy of `head`, and saves the result as a commit on top of it. Nothing that's checked out changes. */
 export async function runFix(repo: string, head: string, prompt: string, message: string, fixer: Fixer, who: Record<string, string> = {}): Promise<{ commit?: string; said: string }> {
-  const top = mkdtempSync(join(tmpdir(), "tranche-fix-")), dir = join(top, "code"), at = git(repo, ["rev-parse", "--absolute-git-dir"]).trim();
+  const top = mkdtempSync(join(tmpdir(), "tranche-fix-")), dir = join(top, "code"), at = utf8(git(repo, ["rev-parse", "--absolute-git-dir"]).replace(/\r?\n$/, ""));
   mkdirSync(dir);
   // The copy has no .git folder, so nothing written to it can change how Git runs here. Links become plain files, so they lead nowhere.
   const env = { GIT_INDEX_FILE: join(top, "index"), GIT_DIR: at, GIT_WORK_TREE: dir }, inside = (...args: string[]) => git(dir, ["-c", "core.symlinks=false", "-c", "core.bare=false", "-c", `core.hooksPath=${join(top, "none")}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", ...args], undefined, env);
   try {
     inside("read-tree", "-m", "-u", head);
     const said = visible(await fixer(prompt, dir)).trim();
-    inside("add", "-A");
+    // Nothing is run there, so whatever is new was written by the AI, even where .gitignore would skip it.
+    try { inside("add", "-A", "-f"); } catch (e) { throw new Error(`what the AI changed couldn't be saved, so it was dropped: ${String((e as { stderr?: Buffer }).stderr ?? e).trim().split("\n")[0]}`); }
     const tree = inside("write-tree").trim();
     if (tree === git(repo, ["rev-parse", `${head}^{tree}`]).trim()) return { said };
     if (/^:\d+ 160000 /m.test(git(repo, ["diff-tree", "-r", head, tree]))) throw new Error("the AI added a repository inside the repository, so its changes were dropped.");

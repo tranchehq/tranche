@@ -17,6 +17,7 @@ const GOOD = { pieces: [{ title: "Use {braces}", risk: "low" }] };
 
 test("an answer is only used if it has the right shape", () => {
   assert.deepEqual(readJson(`Sure {here}:\n\`\`\`json\n${JSON.stringify(GOOD, null, 2)}\n\`\`\``, SCHEMA), GOOD);
+  assert.deepEqual(readJson(`${JSON.stringify({ ...GOOD, note: 'a "}" and a \\ {' })} That's {all}.`, SCHEMA), { ...GOOD, note: 'a "}" and a \\ {' }, "brackets after the answer, or inside its text");
   for (const bad of ["", "no json", "{", JSON.stringify({ pieces: [] }), JSON.stringify({ pieces: [{ title: 1, risk: "low" }] }), JSON.stringify({ pieces: [{ title: "x", risk: "huge" }] }), JSON.stringify({ pieces: [{ title: "x" }] })]) assert.throws(() => readJson(bad, SCHEMA), /right format/, bad);
 });
 

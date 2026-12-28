@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { codeName, git, utf8 } from "./git.ts";
 import { analyze, BADGE, bugList, fetchPr, type Source } from "./report.ts";
+import { readConfig } from "./risk.ts";
 import { approve, describe, snapshot, unread, type Review } from "./review.ts";
 
 /** Everything Tranche remembers about a PR. It travels inside Tranche's own comment, so there is no server. */
@@ -41,13 +42,20 @@ function readPlan(body: string): Review | undefined {
   return { head: text(x.head, 64), pieces, approvals: [] };
 }
 
-export type Command = { kind: "run" | "approve"; numbers: number[] } | { kind: "changes"; numbers: number[]; said: string } | { kind: "plan"; numbers: number[]; plan: Review };
+export type Command = { kind: "run" | "approve"; numbers: number[] } | { kind: "changes"; numbers: number[]; said: string } | { kind: "plan"; numbers: number[]; plan: Review } | { kind: "unknown"; numbers: number[]; said: string };
+/** Piece numbers the way people write them: `1 3`, `1-3`, `#1, #2 and 4`. */
+const ONE = "#?\\d{1,4}(?:[ \\t]*-[ \\t]*#?\\d{1,4})?", LIST = `${ONE}(?:(?:[ \\t]*,[ \\t]*(?:and[ \\t]+)?|[ \\t]+(?:and|&)[ \\t]+|[ \\t]+)${ONE})*`;
+const APPROVE = new RegExp(`^/tranche[ \\t]+approve[ \\t]+(${LIST})$`), CHANGES = new RegExp(`^/tranche[ \\t]+changes[ \\t]+(${LIST})(?:[ \\t]*(?::|\\r?\\n)|[ \\t]+|$)([\\s\\S]*)$`);
+const listed = (s: string): number[] | undefined => { const out = [...s.matchAll(/(\d+)(?:[ \t]*-[ \t]*#?(\d+))?/g)].map(([, a, b]) => (b && +b < +a ? undefined : Array.from({ length: +(b ?? a) - +a + 1 }, (_, i) => +a + i))); return out.includes(undefined) ? undefined : out.flat() as number[]; };
 export function parseCommand(body: string): Command | undefined {
-  if (/^\/tranche plan\r?\n/.test(body)) { const plan = readPlan(body); return plan && { kind: "plan", numbers: [], plan }; }
-  const m = body.trim().match(/^\/tranche(?:[ \t]+approve((?:[ \t,]+\d{1,4})+))?[ \t]*$/);
-  const ask = body.trim().match(/^\/tranche[ \t]+changes((?:[ \t,]+\d{1,4})+)[ \t]*(?:(?::|\r?\n)([\s\S]*))?$/);
-  if (ask) return { kind: "changes", numbers: ask[1].match(/\d+/g)!.map(Number), said: (ask[2] ?? "").trim().slice(0, 500) };
-  return m ? { kind: m[1] ? "approve" : "run", numbers: (m[1]?.match(/\d+/g) ?? []).map(Number) } : undefined;
+  const text = body.trim(), unknown: Command = { kind: "unknown", numbers: [], said: text.split(/\r?\n/)[0].slice(0, 60) };
+  if (/^\/tranche plan\r?\n/.test(body)) { const plan = readPlan(body); return plan ? { kind: "plan", numbers: [], plan } : unknown; }
+  if (!/^\/tranche(\s|$)/.test(text)) return undefined;
+  if (text === "/tranche") return { kind: "run", numbers: [] };
+  const yes = listed(text.match(APPROVE)?.[1] ?? ""), ask = text.match(CHANGES), no = listed(ask?.[1] ?? "");
+  // Words after an approval could be a condition, like "but not 2", so that isn't taken as one.
+  if (yes?.length) return { kind: "approve", numbers: yes };
+  return no?.length ? { kind: "changes", numbers: no, said: ask![2].trim().slice(0, 500) } : unknown;
 }
 
 /** Text from the AI or the PR can't ping people, link anywhere or add its own formatting. Code spans stay. */
@@ -70,6 +78,7 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
     "| | Piece | Lines | Care | Status |", "| --- | --- | --- | --- | --- |",
     ...rows.map((x, i) => `| ${i + 1} | ${safe(x.title)} | ${x.review?.state === "changed" ? `${unread(x.review)} new of ${x.toReview}` : x.toReview} | ${BADGE[x.level].replace(" review", "")} | ${STATE[x.review?.state ?? "unreviewed"]}${x.review?.asked && x.review.state === "changed" ? " after a request" : ""} |`), "",
     ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map(codeName).join(", ")}`, ""] : []),
+    ...(r.review?.dropped ?? []).slice(0, 10).flatMap((d) => [`ℹ️ ${safe(d.piece)} was sent back, and it's no longer in the PR: ${d.paths.slice(0, 10).map(codeName).join(", ")}`, ""]),
     ...(detail >= 0 ? rows.flatMap((x, i) => [
       `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
       ...(x.review && x.review.state !== "unreviewed" ? describe(x.review, { max: detail, clean: safe, rest: `[See every change since it was last read](${url}/files/${x.review.from}..${c.head})` }) : []),
@@ -123,9 +132,10 @@ export async function run({ api, repo, number, server = "https://github.com", fe
   for (const { comment, ...cmd } of todo) {
     const { kind, numbers } = cmd;
     const login = comment.user!.login, react = (content: string) => api("POST", `/repos/${repo}/issues/comments/${comment.id}/reactions`, { content }).catch(() => {});
-    const no = async (why: string) => { notes.push(`⚠️ ${safe(login)}'s \`/tranche ${kind === "run" ? "" : kind}`.trimEnd() + `\` wasn't counted: ${why}`); await react("confused"); };
+    const no = async (why: string) => { notes.push(`⚠️ ${safe(login)}'s \`${cmd.kind === "unknown" ? cmd.said.replace(/[^\w\s/#&:;,.!?'()-]/g, "") : `/tranche ${kind === "run" ? "" : kind}`.trimEnd()}\` wasn't counted: ${why}`); await react("confused"); };
     if (!who.has(login)) who.set(login, await api("GET", `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`).then((p) => ["admin", "write"].includes(p.permission), () => false));
     if (!who.get(login)) { await no("only people with write access can do that."); continue; }
+    if (cmd.kind === "unknown") { await no(/^\/tranche\s+undo\b/.test(cmd.said) ? "to take back a decision here, delete the comment that made it." : "Tranche doesn't understand it. Write it like `/tranche approve 1 3` or `/tranche changes 1: what to fix`, with nothing after the numbers of an approval."); continue; }
     if (cmd.kind === "plan") { review = { ...cmd.plan, approvals: review?.approvals ?? [] }; by = login; replanned = true; await react("+1"); continue; }
     if (kind === "run") { await react(review ? "+1" : "confused"); continue; }
     if (login === pr.user?.login) { await no(kind === "approve" ? "you can't approve your own PR." : "you can't review your own PR."); continue; }
@@ -137,14 +147,20 @@ export async function run({ api, repo, number, server = "https://github.com", fe
   }
 
   if (!review) return "no plan shared yet";
-  const src = fetch(url);
+  const src = fetch(url), last = Math.max(old?.last ?? 0, ...(changedBy ? comments : todo.map((t) => t.comment)).map((x) => x.id));
+  // A PR can end up with no changes, for example when they were merged another way. The decisions are kept in case there are some again.
+  if (git(src.repo, ["rev-parse", `${src.base}^{tree}`]) === git(src.repo, ["rev-parse", `${src.head}^{tree}`])) {
+    if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: [pack({ review, by, shown: now().toISOString(), last }), "### Tranche: there's nothing to review", "", ...notes.flatMap((n) => [`> ${n}`, ""]), `As of ${src.head.slice(0, 7)}, this PR changes nothing.`].join("\n") });
+    return "nothing to review";
+  }
   for (const head of new Set(review.approvals.flatMap((a) => [a.head, ...(a.base ? [a.base] : [])]))) {
     try { git(src.repo, ["fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", head]); } catch { /* a missing version is reported as "check again" */ }
   }
-  let cfg = {}; try { cfg = JSON.parse(utf8(git(src.repo, ["show", `${src.base}:tranche.json`]))); } catch { /* optional */ }
+  let rules: string | undefined; try { rules = utf8(git(src.repo, ["show", `${src.base}:tranche.json`])); } catch { /* optional */ }
+  let cfg = {}; try { if (rules !== undefined) cfg = readConfig(rules); } catch (e) { notes.push(`⚠️ This project's own rules weren't used. ${safe((e as Error).message)}`); }
   const r = await analyze(src, { url, before: review, reuse: true, cfg, log });
-  const next = snapshot(r.c, r.plan.pieces, review.approvals), key = (x: Review) => JSON.stringify([x.head, x.pieces.map((p) => p.edits.map((e) => e.print))]);
-  const state: State = { review: next, by, shown: old && !changedBy && key(old.review) === key(next) ? old.shown : now().toISOString(), last: Math.max(old?.last ?? 0, ...(changedBy ? comments : todo.map((t) => t.comment)).map((x) => x.id)) };
+  const next = snapshot(r.c, r.plan.pieces, r.approvals), key = (x: Review) => JSON.stringify([x.head, x.pieces.map((p) => p.edits.map((e) => e.print))]);
+  const state: State = { review: next, by, shown: old && !changedBy && key(old.review) === key(next) ? old.shown : now().toISOString(), last };
   const body = render(r, url, state, notes);
   if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body }); else await api("POST", `/repos/${repo}/issues/${number}/comments`, { body });
   log(`${r.rows.length} pieces, ${r.rows.filter((x) => x.review?.state === "approved").length} approved`);
@@ -160,5 +176,11 @@ export async function main() {
     if (!r.ok) throw new Error(`GitHub said ${r.status} for ${method} ${path}: ${(await r.text()).slice(0, 300)}`);
     return r.status === 204 ? undefined : r.json();
   };
-  console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL }));
+  try { console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL })); }
+  catch (e) {
+    // GitHub never lets a run started by a push to a fork write anything. Failing would only put a red cross on the PR.
+    const from = event.pull_request?.head?.repo?.full_name;
+    if (!event.pull_request || from === env.GITHUB_REPOSITORY || !/said 403/.test((e as Error).message)) throw e;
+    console.log("This PR comes from a fork, so GitHub doesn't let this run update the comment. Comment /tranche on the PR to update it.");
+  }
 }

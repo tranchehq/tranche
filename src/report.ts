@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LABEL, type Choice } from "./choice.ts";
@@ -8,7 +8,7 @@ import { codeName, git, latin1, utf8, visible } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
 import { ADDED, advicePrompt, askFor, makePlan, readAgain, readPrompts, settle, shortened, type Advise, type Ask, type Read } from "./plan.ts";
-import { advised, describe, edits, outdated, regroup, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
+import { advised, describe, edits, followNames, outdated, regroup, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { before as was, readChange } from "./units.ts";
@@ -47,12 +47,13 @@ export function fetchPr(url: string): Source {
   return { repo, base, head: pr.head as string, title: pr.title as string, label: `${name}-${num}` };
 }
 
-export function reviewSummary({ pieces, gone }: ReturnType<typeof statuses>): string[] {
+export function reviewSummary({ pieces, gone, dropped }: ReturnType<typeof statuses>): string[] {
   const n = (s: string) => pieces.filter((p) => p.state === s).length, read = pieces.reduce((a, p) => a + unread(p), 0);
   const asked = pieces.filter((p) => p.state === "changed" && p.asked).length;
   return [
     `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} line${read === 1 ? "" : "s"} to read${asked ? `; ${asked} piece${asked === 1 ? "" : "s"} you sent back` : ""}) · 🔴 ${n("waiting")} waiting for changes · ⚪ ${n("unreviewed")} not reviewed**`, "",
     ...(gone.length ? [`⚠️ Edits you approved are no longer in the PR: ${gone.map(codeName).join(", ")}`, ""] : []),
+    ...dropped.flatMap((d) => [`ℹ️ You sent back "${d.piece}", and it's no longer in the PR: ${d.paths.map(codeName).join(", ")}`, ""]),
   ];
 }
 
@@ -68,11 +69,11 @@ export const bugList = ({ bugs, oldBugs }: { bugs?: string[]; oldBugs: boolean }
 export type Options = { url?: string; before?: Review; reuse?: boolean; check?: string; cfg?: Config; to?: Choice; /** Used in place of `to` by the tests. */ ask?: Ask; /** Writes new advice for pieces that changed. Without it, old advice is kept and marked as old. */ advise?: Advise; /** Reads each piece again, only to look for bugs. */ read?: Read; log?: (s: string) => void };
 
 /** Splits the change, or keeps the split already under review, and works out what to say about each piece. */
-export async function analyze(src: Source, { url, before, reuse, check: check_, cfg = {}, to = { ai: "claude" }, ask, advise, read, log = () => {} }: Options) {
+export async function analyze(src: Source, { url, before: saved, reuse, check: check_, cfg = {}, to = { ai: "claude" }, ask, advise, read, log = () => {} }: Options) {
   const c = readChange(src.repo, src.base, src.head);
-  if (!c.units.length) throw new Error("This PR changes nothing.");
+  if (!c.units.length) throw new Error(url || !src.from ? "This PR changes nothing." : `there's nothing to review: ${src.from} has no changes.`);
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
-  const all = size(c.units), generated = generatedFiles(c), approvals = before?.approvals ?? [];
+  const before = saved && followNames(c, saved), all = size(c.units), generated = generatedFiles(c), approvals = before?.approvals ?? [];
   log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; ${reuse && before ? "keeping the pieces you know" : "planning"}`);
   need([...(reuse || ask || to.ai === "ollama" ? [] : [to.ai]), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
   await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
@@ -90,11 +91,11 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     review!.pieces.forEach((p, j) => { if (!p.asked && (p.state === "changed" ? p.fresh.some((f) => moved.has(f.unit.path)) : p.state === "unreviewed" && plan.pieces[j].title.startsWith(ADDED))) also.add(j + 1); });
   }
 
-  const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
+  const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || review.pieces[i].taken || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
   if (advise && stale.length) {
     log(`asking ${LABEL[to.ai]} what to check in ${stale.length} changed piece${stale.length === 1 ? "" : "s"}`);
     try {
-      const text = advicePrompt(src.title, stale.map((i) => { const p = plan.pieces[i], s = review!.pieces[i]; return { number: i + 1, title: p.title, before: p.reason, asked: s.asked?.said ?? [], fresh: (s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text}`).join("\n") || "(all of it)") + (s.beside?.length ? `\n--- From the base branch, only for context. The author didn't change these lines, so don't call them new or review them\n${s.beside.map((b) => `${utf8(b.path)}:${b.at}\n${b.text}`).join("\n")}` : ""), units: c.units.filter((u) => p.units.includes(u.id)) }; }), generated);
+      const text = advicePrompt(src.title, stale.map((i) => { const p = plan.pieces[i], s = review!.pieces[i]; return { number: i + 1, title: p.title, before: p.reason, asked: s.asked?.said ?? [], fresh: (s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text}`).join("\n") || (s.taken ? "" : "(all of it)")) + (s.taken ? `\n--- Taken out of the PR since it was read\n${s.taken.map((t) => `${utf8(t.path)}:${t.at}\n${t.text}`).join("\n")}` : "") + (s.beside?.length ? `\n--- From the base branch, only for context. The author didn't change these lines, so don't call them new or review them\n${s.beside.map((b) => `${utf8(b.path)}:${b.at}\n${b.text}`).join("\n")}` : ""), units: c.units.filter((u) => p.units.includes(u.id)) }; }), generated);
       if (text.length > 600_000) throw new Error("the changes are too large for one request");
       for (const a of await advise(text)) if (stale.includes(a.piece - 1) && a.reason.trim()) plan.pieces[a.piece - 1] = advised(plan.pieces[a.piece - 1], prints, a.risk, a.reason.trim());
     } catch (e) { log(`couldn't get new advice, so the old advice is marked as old: ${(e as Error).message}`); }
@@ -131,10 +132,12 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     for (const u of us) for (const o of owners(rules, utf8(u.path))) tally.set(o, (tally.get(o) ?? 0) + u.added + u.removed);
     let check: string | undefined;
     if (check_) {
-      const dir = join(mkdtempSync(join(tmpdir(), "tranche-")), "step");
+      const top = mkdtempSync(join(tmpdir(), "tranche-")), dir = join(top, "step");
       git(c.repo, ["worktree", "add", "-q", "--detach", dir, parent]);
-      try { check = spawnSync(check_, { cwd: dir, shell: true, stdio: "ignore", timeout: 900_000 }).status === 0 ? "passed" : "FAILED"; }
-      finally { git(c.repo, ["worktree", "remove", "--force", dir]); }
+      try {
+        const ran = spawnSync(check_, { cwd: dir, shell: true, stdio: ["ignore", "pipe", "pipe"], timeout: 900_000, maxBuffer: 1 << 28 }); check = ran.status === 0 ? "passed" : "FAILED";
+        if (check === "FAILED") log(visible(`the check failed on piece ${i + 1}${ran.error ? ` (${ran.error.message})` : ""}. The end of what it printed:\n${`${ran.stdout ?? ""}${ran.stderr ?? ""}`.trimEnd().split("\n").slice(-20).map((l) => `    ${l}`).join("\n")}`));
+      } finally { git(c.repo, ["worktree", "remove", "--force", dir]); rmSync(top, { recursive: true, force: true }); }
     }
     return { ...p, ...verdict, review: review?.pieces[i], ...total, generated: gen.add + gen.del, moved, tests: size(us.filter((u) => isTest(u.path) && !generated.has(u.path))), toReview: total.add + total.del - gen.add - gen.del - 2 * moved, paths, branch, commit: parent, check, owners: [...tally].sort((a, b) => b[1] - a[1]).map(([o]) => o) };
   });
@@ -164,5 +167,5 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     ...(inFull.length ? [`- ⚪ AI read ${inFull.length === plan.pieces.length ? "every piece" : `${inFull.length} of ${plan.pieces.length} pieces`} in full to look for bugs. It misses most of them, so an empty list doesn't mean there are none.`] : []),
     ...(plan.merged ? [`- ⚠️ ${plan.merged} pair${plan.merged > 1 ? "s" : ""} of pieces could not stand alone and were joined.`] : []), "",
   ].join("\n"));
-  return { c, plan, rows, review, md, all, headTree };
+  return { c, plan, rows, review, md, all, headTree, /** The decisions so far, under the names files have now. */ approvals };
 }

@@ -41,9 +41,13 @@ tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
 
 | Comment on the PR | What it does |
 | --- | --- |
-| `/tranche approve 1 3` | Approves pieces 1 and 3 |
+| `/tranche approve 1 3` | Approves pieces 1 and 3. `1-3` works too. |
 | `/tranche changes 2: what to fix` | Asks for changes in piece 2. After the next push, the plan shows only what's new in it. |
 | `/tranche` | Refreshes the plan |
+
+To take a decision back, delete the comment that made it. If Tranche can't read a command, the plan says so. Don't write anything after the numbers of an approval: it could be a condition, so it isn't counted.
+
+GitHub doesn't let a push to a fork update the plan. On a PR from a fork, comment `/tranche` after a push.
 
 ## Make it automatic
 

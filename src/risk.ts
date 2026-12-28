@@ -5,6 +5,15 @@ import type { Step, Unit } from "./units.ts";
 
 export type Level = "cleared" | "quick" | "normal" | "careful";
 export type Config = { careful?: string[] };
+/** Reads a project's tranche.json. A mistake in it is said, since a rule that quietly does nothing is worse than none. */
+export function readConfig(text: string): Config {
+  const bad = (why: string) => new Error(`tranche.json can't be used: ${why}`);
+  let x: Config; try { x = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { throw bad((e as Error).message); }
+  if (!x || typeof x !== "object" || Array.isArray(x)) throw bad("it has to be an object, like { \"careful\": [\"^billing/\"] }");
+  if (x.careful !== undefined && !(Array.isArray(x.careful) && x.careful.every((p) => typeof p === "string"))) throw bad('"careful" has to be a list of patterns, like ["^billing/"]');
+  for (const p of x.careful ?? []) try { new RegExp(p, "i"); } catch { throw bad(`${JSON.stringify(p)} isn't a valid pattern`); }
+  return x;
+}
 const CAREFUL = ["(^|/)migrations/", "\\.sql$", "(^|[/_.-])(auth|oauth|authentication|permissions?|billing|payments?|security|secrets?|crypto|encryption)([/_.-]|$)"];
 const TEST = /(^|\/)(tests?|__tests__|fixtures|testutils)\/|\.(test|spec)\.|(^|\/)test[-_]|_(test|spec)\.\w+$|(^|\/)tests\.(rs|py)$|[a-z0-9]Tests?\.(java|kt|cs|swift|scala|php)$/;
 export const isTest = (path: string) => TEST.test(path);

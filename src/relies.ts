@@ -82,10 +82,15 @@ export function finder(v: Version) {
   };
 
   /** `new \\App\\Services\\Mailer()`, in full or from the current namespace or an imported one. */
-  const php = (_path: string, n: Names, src: string, _o: string, on: Names): boolean | undefined => {
+  const php = (_path: string, n: Names, src: string, o: string, on: Names): boolean | undefined => {
     const slashed = (s: string) => esc(s.replaceAll(".", "\\"));
     const ways = (d: string) => { const full = on.pkg ? `${on.pkg}.${d}` : d; return [full, ...(n.pkg && full.startsWith(n.pkg + ".") ? [full.slice(n.pkg.length + 1)] : []), ...n.imports.filter((i) => full.startsWith(i.from + ".")).map((i) => i.name + full.slice(i.from.length))]; };
-    return outer(on).some((d) => ways(d).some((w) => new RegExp(`(?<![\\w\\\\])\\\\?${slashed(w)}\\b`).test(src) && (w.includes(".") || src.includes("\\" + d)))) || undefined;
+    return outer(on).some((d) => ways(d).some((w) => new RegExp(`(?<![\\w\\\\])\\\\?${slashed(w)}\\b`).test(src) && (w.includes(".") || src.includes("\\" + d)))) || (!on.pkg && !!n.pkg && fallsBack(src, v.text(o) ?? "")) || undefined;
+  };
+  /** Inside a namespace, PHP still finds functions and constants that have none. */
+  const fallsBack = (src: string, there: string) => {
+    const used = (d: string, end: string) => new RegExp(`(?<![\\w\\\\>:$'"]|function\\s|new\\s)${esc(d)}${end}`).test(src);
+    return [...there.matchAll(/^\s*function\s+&?(\w+)\s*\(/gm)].some((m) => used(m[1], "\\s*\\(")) || [...there.matchAll(/^const\s+(\w+)\s*=|\bdefine\(\s*['"](\w+)['"]/gm)].some((m) => used(m[1] ?? m[2], "\\b(?!\\s*\\()"));
   };
 
   // Rust: which module a file is, and which file a path like `crate::a::b` ends up in.
@@ -222,6 +227,24 @@ export function implied(path: string, src: string, o: string, texts: () => (stri
     if (mock && (/\bmock\(/.test(src) || !mock[1]) && quoted.some((q) => q === mock[2] || (/^\.\.?\//.test(q) && posix.join(posix.dirname(path), q).replace(JS, "") === (mock[1] ?? "") + mock[2]))) return true;
     // Types that are simply there for every file, without an import.
     if (/\.d\.[mc]?ts$/.test(o) && /\.([mc]?tsx?|vue|svelte|astro)$/.test(path)) return texts().some((t) => !!t && !/^(import|export)\b/m.test(t) && [...t.matchAll(/^\s*(?:declare\s+)?(?:const|let|var|function|class|interface|type|enum|namespace)\s+(\w+)/gm)].some((m) => word(m[1])));
+  }
+  // Java and Kotlin, Scala or Groovy are often mixed in one project. Only the Java side is read.
+  if (path.endsWith(".java") && /\.(kts?|scala|groovy)$/.test(o)) return word(base.replace(/\.\w+$/, "")) || word(base.replace(/\.\w+$/, "Kt")) || texts().some((t) => [...(t ?? "").matchAll(/\b(?:class|interface|object|trait)\s+(\w+)/g)].some((m) => word(m[1])));
+  if (path.endsWith(".rb")) {
+    // Rails finds a model by the name of the relation, and a page by the name of the controller.
+    const model = o.match(/(?:^|\/)app\/models\/(?:.+\/)?(\w+)\.rb$/)?.[1], page = o.match(/(?:^|\/)app\/views\/(.+)\/[^/]+$/)?.[1], one = model && esc(model), many = one?.replace(/y$/, "(?:y|ies)");
+    if (model && new RegExp(`\\b(?:has_many|has_one|belongs_to|has_and_belongs_to_many)[\\s(]+:(?:${one}|${many}|${one}e?s)\\b`).test(src)) return true;
+    if (page && path.match(/(?:^|\/)app\/(?:controllers|mailers)\/(.+?)(?:_controller)?\.rb$/)?.[1] === page) return true;
+  }
+  if (path.endsWith(".php")) {
+    // Laravel writes folders with dots: view("users.show") and config("billing.rate").
+    const blade = o.match(/(?:^|\/)resources\/views\/(.+)\.blade\.php$/)?.[1], conf = o.match(/(?:^|\/)config\/(\w+)\.php$/)?.[1];
+    if (blade && new RegExp(`["']${esc(blade).replaceAll("/", "[./]")}["']`).test(src)) return true;
+    if (conf && new RegExp(`\\b(?:config\\(|Config::\\w+\\()\\s*["']${conf}[."']`).test(src)) return true;
+  }
+  if (path.endsWith(".cs")) {
+    const razor = o.match(/(?:^|\/)(?:Views|Pages)\/(?:(\w+)\/)?(\w+)\.cshtml$/);
+    if (razor && (path === `${o}.cs` || (/\b(?:Partial)?View(?:Async)?\(/.test(src) && (word(`${razor[1]}Controller`) || base === `${razor[2]}.cshtml` && new RegExp(`View(?:Async)?\\(\\s*"${razor[2]}"`).test(src))))) return true;
   }
   // Web frameworks find a template by its path below a folder with a fixed name.
   const view = o.match(/(?:^|\/)(?:templates|views)\/(.+)$/)?.[1];

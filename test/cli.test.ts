@@ -50,3 +50,20 @@ test("a local branch can be named as main..my-branch, from anywhere in the repos
   assert.match(tranche(sub, "show", "main..feat/x.1", "1"), /\+b/); assert.match(tranche(sub, "approve", "main...feat/x.1", "1"), /Approved 1\. Only part/);
   assert.match(tranche(repo, "feat/x.1"), /tranche main\.\.my-branch/); assert.match(tranche(dir, "main..feat/x.1"), /inside the repository/);
 });
+
+test("a folder inside the repository, a decision made meanwhile, and a check that fails", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tranche-cli-")), repo = join(dir, "prüf repo"), app = join(repo, "app");
+  // While this stand-in for Claude thinks, the reviewer approves another piece.
+  program(dir, "claude", `let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { if (s.includes("has pushed again")) { require("child_process").execFileSync(process.execPath, [${JSON.stringify(join(import.meta.dirname, "..", "bin", "tranche.js"))}, "approve", "--repo", ".", "--head", "feat", "2"], { cwd: ${JSON.stringify(app)} }); return console.log(JSON.stringify({ structured_output: { advice: [] } })); } console.log(JSON.stringify({ structured_output: { pieces: [...new Set(s.match(/^\\[u\\d+\\]/gm))].map((u, i) => ({ title: "Part " + (i + 1), purpose: "p", risk: "low", reason: "r", units: [u] })) } })); });`);
+  const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: join(dir, "home") }, run = (cwd: string, cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env }); return { ...r, all: r.stdout + r.stderr }; };
+  mkdirSync(app, { recursive: true }); mkdirSync(join(repo, "lib")); run(repo, "git", "init", "-qb", "main"); const save = (files: Record<string, string>) => { for (const [f, s] of Object.entries(files)) writeFileSync(join(repo, f), s); run(repo, "git", "add", "-A"); run(repo, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"); };
+  const tranche = (...args: string[]) => run(app, process.execPath, join(import.meta.dirname, "..", "bin", "tranche.js"), ...args), at = ["--repo", ".", "--base", "main", "--head", "feat"];
+  save({ "lib/util.ts": "export const f = () => 1;\n", "app/a.ts": `import { f } from "../lib/util";\nexport const a = f();\n`, "app/z.txt": "z\n" }); run(repo, "git", "checkout", "-qb", "feat"); save({ "app/a.ts": `import { f } from "../lib/util";\nexport const a = f() + 1;\n`, "app/z.txt": "z2\n" });
+  const first = tranche(...at); assert.equal(first.status, 0, first.all); assert.match(first.stdout, /\+2 -2 in 2 files/); assert.match(first.stdout, /- `app\/a\.ts`/); tranche("approve", "--repo", ".", "--head", "feat", "1");
+  save({ "lib/util.ts": "export const f = () => { throw 1; };\n", "app/z.txt": "z3\n" });
+  const during = tranche(...at); assert.match(during.stdout, /1 to check again/, "a file outside that folder counts"); assert.match(during.stdout, /it uses `lib\/util\.ts`/); assert.match(during.all, /while this was running/);
+  assert.match(JSON.stringify(tranche("undo", "--repo", ".", "--head", "feat", "2").all), /Took back/, "what was approved meanwhile is kept");
+  const failing = tranche(...at, "--check", "echo broken thing && exit 3"); assert.equal(failing.status, 1); assert.match(failing.stderr, /the check failed on piece 1[\s\S]*broken thing/); assert.match(failing.stdout, /check FAILED/);
+  save({ ".gitattributes": "*.ts -diff\n", "app/a.ts": "export const hidden = 1;\n" }); tranche(...at); assert.match(tranche("show", "--repo", ".", "--head", "feat", "1").stdout, /^\+export const hidden = 1;$/m, "a PR can't hide its code from show");
+  writeFileSync(join(app, "tranche.json"), `{ "careful": "^b" }`); const bad = tranche(...at); assert.equal(bad.status, 1); assert.match(bad.stderr, /tranche\.json can't be used: "careful" has to be a list/);
+});

@@ -81,3 +81,14 @@ test("paths to other folders are followed", () => {
   hit("s/x/a.css", `@import "../base.css";`, "s/base.css"); hit("s/a.scss", "@use 'vars';", "s/_vars.scss"); hit("p/a/tsconfig.json", `{"extends":"../../tsconfig.base"}`, "tsconfig.base.json"); hit("api/main.yaml", "$ref: './pet.yaml#/Pet'", "api/pet.yaml"); hit("compose.yml", "    env_file: app.env\n", "app.env"); hit("app/u.py", `open(os.path.join(d, "data", "r.json"))`, "app/data/r.json");
   miss("src/a/lib.rs", `include_str!("../schema.sql")`, "schema.sql"); miss("s/a.scss", "@use 'vars';", "s/_other.scss"); miss("compose.yml", "    # about app.env\n", "app.env");
 });
+
+test("names a framework or another language makes up are followed", () => {
+  const uses = (path: string, src: string, o: string, text = "") => implied(path, src, o, () => [text], false);
+  yes("a PHP function outside any namespace", { "a.php": "<?php\nnamespace P;\nmoney_fmt(1);\n", "h.php": "<?php\nfunction money_fmt($x) { return 1; }\n" }); yes("a PHP constant", { "a.php": "<?php\nnamespace P;\necho MAX_ITEMS;\n", "h.php": "<?php\nconst MAX_ITEMS = 1;\n" });
+  no("a PHP method of the same name", { "a.php": "<?php\nnamespace P;\n$x->money_fmt(1);\n", "h.php": "<?php\nfunction money_fmt($x) { return 1; }\n" });
+  assert.ok(uses("p/A.java", "new B().go()", "q/B.kt")); assert.ok(uses("p/A.java", "UtilKt.go()", "q/Util.kt")); assert.ok(!uses("p/A.java", "new C()", "q/B.kt", "class B"));
+  const m = "app/models/"; assert.ok(uses("app/models/order.rb", "has_many :line_items", m + "line_item.rb")); assert.ok(uses("app/models/order.rb", "has_many :categories", m + "category.rb")); assert.ok(!uses("app/models/order.rb", "has_many :line_items", m + "item.rb"));
+  assert.ok(uses("app/controllers/users_controller.rb", "def show; end", "app/views/users/show.html.erb")); assert.ok(!uses("app/controllers/users_controller.rb", "def show; end", "app/views/posts/show.html.erb"));
+  assert.ok(uses("app/C.php", "view('users.index')", "resources/views/users/index.blade.php")); assert.ok(uses("app/C.php", "config('billing.rate')", "config/billing.php")); assert.ok(!uses("app/C.php", "config('mail.rate')", "config/billing.php"));
+  assert.ok(uses("C/HomeController.cs", "class HomeController { IActionResult I() => View(); }", "Views/Home/Index.cshtml")); assert.ok(!uses("C/HomeController.cs", "class HomeController { IActionResult I() => View(); }", "Views/Cart/Index.cshtml"));
+});

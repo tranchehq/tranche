@@ -15,7 +15,10 @@ test("a version change is seen in every kind of package list", () => {
   moved("uv.lock", (v) => `[[package]]\nname = "httpx"\nversion = "${v}"\n`, ["httpx"]);
   moved("go.mod", (v) => `module x\n\nrequire (\n\tgithub.com/a/b v${v}\n\tgolang.org/x/net v0.1.0 // indirect\n)\n`, ["github.com/a/b"]);
   moved("Cargo.toml", (v) => `[dependencies]\nserde-json = { version = "${v}" }\nb = "1"\n`, ["serde-json"]);
-  moved("Cargo.lock", (v) => `[[package]]\r\nname = "serde"\r\nversion = "${v}"\r\n`, ["serde"]);
+  moved("Cargo.lock", (v) => `[[package]]\r\nname = "serde"\r\nversion = "${v}"\r\nsource = "registry+https://github.com/rust-lang/crates.io-index"\r\n`, ["serde"]);
+  // The project's own version is in there too, and says nothing that its code doesn't.
+  moved("Cargo.lock", (v) => `[[package]]\nname = "mine"\nversion = "${v}"\ndependencies = [\n "a",\n]\n\n[[package]]\nname = "a"\nversion = "1.0.0"\nsource = "registry+x"\n`, []);
+  moved("uv.lock", (v) => `[[package]]\nname = "mine"\nversion = "${v}"\nsource = { editable = "." }\n\n[[package]]\nname = "a"\nversion = "${v}"\nsource = { registry = "https://pypi.org/simple" }\n`, ["a"]);
   moved("Gemfile", (v) => `gem "rails", "${v}"\ngem 'b'\n`, ["rails"]);
   moved("Gemfile.lock", (v) => `GEM\n  specs:\n    rails (${v})\n      b (= 1)\n`, ["rails"]);
   moved("package.json", (v) => `{"pnpm":{"overrides":{"a>@b/c@^1":"${v}"}},"overrides":{"d":"${v}"}}`, ["d", "@b/c"]);
