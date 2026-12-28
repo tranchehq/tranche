@@ -60,11 +60,12 @@ After the fix is on your branch, the next report shows only what's new. If other
 
 ## Choosing the AI
 
-Use `--ai claude`, `--ai copilot` or `--ai ollama`, or set `TRANCHE_AI` to use the same one every time. `TRANCHE_MODEL` picks the model. Each one gets the PR's changes and no tools. [Automatic fixes](#sending-a-piece-back) are the exception.
+Use `--ai claude`, `--ai copilot`, `--ai ollama` or `--ai none`, or set `TRANCHE_AI` to use the same one every time. `TRANCHE_MODEL` picks the model. Each one gets the PR's changes and no tools. [Automatic fixes](#sending-a-piece-back) are the exception.
 
 - **Claude Code** uses the `sonnet` model unless you choose another.
 - **GitHub Copilot** chooses a model itself unless you name one that your plan includes. Copilot CLI may keep its own history of the prompts, in `~/.copilot`.
-- **Ollama** has no default, so set `TRANCHE_MODEL`. Tranche refuses models that run on Ollama's servers, and stops if a PR is too big for the model. `OLLAMA_HOST` can point to another computer, and then the changes are sent there. A company can [lock everyone to its own model](private.md).
+- **Ollama** has no default, so set `TRANCHE_MODEL`. Tranche refuses models that run on Ollama's servers, and splits by file if a PR is too big for the model. `OLLAMA_HOST` can point to another computer, and then the changes are sent there. A company can [lock everyone to its own model](private.md).
+- **None** splits by file with ordinary code. A file stays with its tests, the files others rely on come first, and small neighbours share a piece. Nothing says what to check. Tranche also does this when an AI answers but its split can't be used, and the report says so.
 
 `tranche where` shows which AI is used and the latest requests. They are noted in `~/.tranche/requests.jsonl`, without any code.
 

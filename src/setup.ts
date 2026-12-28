@@ -16,7 +16,7 @@ const run: Run = (cmd, args) => {
 const INSTALL: Record<Tool, string> = {
   git: "Install Git: https://git-scm.com/downloads",
   gh: "Install the GitHub CLI: https://cli.github.com, then run: gh auth login",
-  claude: "Install Claude Code: https://claude.com/claude-code, then run: claude auth login. Or use another AI: --ai copilot or --ai ollama",
+  claude: "Install Claude Code: https://claude.com/claude-code, then run: claude auth login. Or use another AI: --ai copilot or --ai ollama. To split without AI: --ai none",
   copilot: "Install GitHub Copilot CLI: npm install -g @github/copilot, then run: copilot login",
   python3: "Install Python 3: https://www.python.org/downloads (used to check Python files)",
 };

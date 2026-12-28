@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LABEL, type Choice } from "./choice.ts";
+import { LABEL, program, type Choice } from "./choice.ts";
 import { basicCheckLines } from "./check.ts";
 import { codeName, git, latin1, utf8, visible } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
@@ -75,9 +75,11 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
   const before = saved && followNames(c, saved), all = size(c.units), generated = generatedFiles(c), approvals = before?.approvals ?? [];
   log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; ${reuse && before ? "keeping the pieces you know" : "planning"}`);
-  need([...(reuse || ask || to.ai === "ollama" ? [] : [to.ai]), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
+  need([...(reuse || ask ? [] : program(to)), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
   await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
-  const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask ?? askFor({ ...to, about: src.label }), log, generated);
+  const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask ?? (to.ai === "none" ? undefined : askFor({ ...to, about: src.label })), log, generated);
+  /** Nobody has said what to check in this one. */
+  const silent = (p: { reason: string }) => !p.reason.trim() || p.reason.includes(UNRATED), quiet = plan.pieces.every(silent);
 
   const headTree = git(c.repo, ["rev-parse", `${c.head}^{tree}`]).trim();
   if (plan.steps.at(-1)!.tree !== headTree) throw new Error("The pieces do not add up to the original PR, so nothing was created.");
@@ -92,7 +94,7 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
   }
 
   const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || review.pieces[i].taken || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
-  if (advise && stale.length) {
+  if (advise && to.ai !== "none" && stale.length) {
     log(`asking ${LABEL[to.ai]} what to check in ${stale.length} changed piece${stale.length === 1 ? "" : "s"}`);
     try {
       const text = advicePrompt(src.title, stale.map((i) => { const p = plan.pieces[i], s = review!.pieces[i]; return { number: i + 1, title: p.title, before: p.reason, asked: s.asked?.said ?? [], fresh: (s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text}`).join("\n") || (s.taken ? "" : "(all of it)")) + (s.taken ? `\n--- Taken out of the PR since it was read\n${s.taken.map((t) => `${utf8(t.path)}:${t.at}\n${t.text}`).join("\n")}` : "") + (s.beside?.length ? `\n--- From the base branch, only for context. The author didn't change these lines, so don't call them new or review them\n${s.beside.map((b) => `${utf8(b.path)}:${b.at}\n${b.text}`).join("\n")}` : ""), units: c.units.filter((u) => p.units.includes(u.id)) }; }), generated);
@@ -102,7 +104,7 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
   }
 
   let missed: number[] = [];
-  if (read) {
+  if (read && to.ai !== "none") {
     // What's approved, or was already read like this, doesn't need it again.
     const prompts = plan.pieces.map((p, i) => (review?.pieces[i].state === "approved" || p.read === version(p, prints) ? [] : readPrompts(src.title, plan.pieces, i, c.units, plan.steps.at(-1)!.contents, generated))), n = prompts.filter((x) => x.length).length;
     if (n) log(`reading ${n === 1 ? "one piece" : `${n} pieces`} in full to look for bugs`);
@@ -122,7 +124,7 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
     const us = c.units.filter((u) => p.units.includes(u.id)), paths = [...new Set(us.map((u) => u.path))];
     // Advice about an earlier version can be wrong now, so it's kept apart from what is known about this one.
     const rate = (reason: string) => judge(i ? plan.steps[i - 1] : empty, plan.steps[i], { risk: p.risk, reason }, { units: us, generated, cfg }), full = rate(p.reason), old = outdated(p, prints) && full.why.endsWith(p.reason);
-    const verdict = { level: full.level, why: old ? rate("").why.trim() : full.why, oldAdvice: old ? p.reason : undefined, oldBugs: !p.read?.startsWith(version(p, prints)) };
+    const verdict = { level: full.level, why: (old ? rate("").why : full.why).trim(), oldAdvice: old ? p.reason : undefined, oldBugs: !p.read?.startsWith(version(p, prints)) };
     const total = size(us), gen = size(us.filter((u) => generated.has(u.path)));
     const moved = movedLines(us.filter((u) => !generated.has(u.path))).lines;
     parent = git(c.repo, ["commit-tree", plan.steps[i].tree, "-p", parent], latin1(`${p.title}\n\n${p.purpose}\n`)).trim();
@@ -147,15 +149,16 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
     return s === "changed" ? `**${unread(r.review!)} new line${unread(r.review!) === 1 ? "" : "s"} to read**, ${whole} in the piece` : s === "approved" || s === "waiting" || s === "recheck" ? `nothing new in it, ${whole} in the piece` : `**${whole} to review**`;
   };
   const show = `tranche show ${url ?? src.from ?? ""}`.trim();
-  const cutShort = c.units.filter((u) => !generated.has(u.path) && shortened(u) && !inFull.some((p) => p.units.includes(u.id))).length;
+  const cutShort = quiet ? 0 : c.units.filter((u) => !generated.has(u.path) && shortened(u) && !inFull.some((p) => p.units.includes(u.id))).length;
   const md = visible([
     `# ${src.title}`, "", `${url ?? src.from ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...(review ? reviewSummary(review) : []),
     ...(also.size ? [`⚠️ You sent back piece${backs.length > 1 ? "s" : ""} ${backs.map((i) => i + 1).join(", ")}, but piece${also.size > 1 ? "s" : ""} ${[...also].sort((a, b) => a - b).join(", ")} changed since then too.`, ""] : []),
-    "What to check in each piece was written by AI. It can be wrong or miss problems, so read the code too.", "",
+    ...(plan.byFile ? [`Split by file, without AI${plan.byFile === true ? "" : `, because ${plan.byFile}`}.`, ""] : []),
+    quiet ? `There's no advice on what to check${review ? "" : ", so read each piece in full"}.` : "What to check in each piece was written by AI. It can be wrong or miss problems, so read the code too.", "",
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
-      ...(r.review && r.review.state !== "changed" ? describe(r.review) : []), r.purpose, "",
+      ...(r.review && r.review.state !== "changed" ? describe(r.review) : []), ...(r.purpose.trim() ? [r.purpose, ""] : []),
       ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...bugList(r), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- ${codeName(p)}`), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",

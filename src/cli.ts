@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { spent } from "./ai.ts";
-import { choose, where, type Choice } from "./choice.ts";
+import { choose, program, where, type Choice } from "./choice.ts";
 import { main as actionMain, planComment } from "./action.ts";
 import { git, latin1, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
@@ -34,7 +34,7 @@ tranche where                    which AI your code is sent to, and what was sen
   --note "<why>"        for changes: what needs to change
   --fix                 for changes: have Claude make the fix right away, on a branch of its own
   --min-lines 300       for watch: skip smaller PRs
-  --ai copilot          use GitHub Copilot instead of Claude. For an open model on your computer: ollama
+  --ai copilot          use GitHub Copilot instead of Claude. For an open model on your computer: ollama. To split by file without any AI: none
   --deep                read every piece again to look for bugs. Finds more, and uses 3 to 5 times as much of your AI plan
   --version
   --replan              ask for a new split (approvals are kept)
@@ -107,7 +107,7 @@ async function fix(repo: string, r: Review, link: string | undefined, name: stri
 
 async function watch(repo: string, minLines: number, to: Choice, deep: boolean) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !(minLines > 0)) throw new Error("Tell it which repo to watch: tranche watch owner/repo");
-  need(["git", "gh", ...(to.ai === "ollama" ? [] : [to.ai])]); needSetup(repo);
+  need(["git", "gh", ...program(to)]); needSetup(repo);
   const h = hub(repo), seen = new Set<string>();
   log(`watching ${repo} for PRs of ${minLines}+ lines that ${h.me} opened or was asked to review. Press Ctrl+C to stop.`);
   for (;;) {
@@ -138,6 +138,7 @@ async function main() {
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
   const to = choose(v.ai);
+  if (v.deep && to.ai === "none") throw new Error("--deep has an AI look for bugs, so it can't be used with --ai none.");
   if (positionals[0] === "where") return console.log(where(to));
   if (v.repo) try { git(v.repo, ["rev-parse", "--git-dir"]); } catch { throw new Error(existsSync(v.repo) ? `${v.repo} isn't a Git repository.` : `there's no folder at ${v.repo}. Check the path after --repo.`); }
   // Git gives and takes paths from the folder it's run in, so a folder inside the repository would leave out everything around it.
@@ -202,7 +203,7 @@ async function main() {
   const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
   const cfgPath = join(process.cwd(), "tranche.json"), cfg = existsSync(cfgPath) ? readConfig(readFileSync(cfgPath, "utf8")) : {};
   // Everything that's missing is said at once, before a long download.
-  need([...(positionals[0] ? ["git", "gh"] as const : ["git"] as const), ...(to.ai === "ollama" || (!v.replan && (approvals.length || (v.deep && before))) ? [] : [to.ai])]);
+  need([...(positionals[0] ? ["git", "gh"] as const : ["git"] as const), ...(!v.replan && (approvals.length || (v.deep && before)) ? [] : program(to))]);
   const t0 = Date.now();
   log("reading the change");
   const src = positionals[0] ? fetchPr(positionals[0]) : (() => {
