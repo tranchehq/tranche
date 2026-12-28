@@ -17,7 +17,8 @@ test("watch handles your big PRs once each, and leaves the rest alone", async ()
   prs[0].head = "h2"; prs[3].draft = false; await go(); assert.deepEqual(done, [1, 3, 7, 1, 4], "a new version or a finished draft gets a look");
 });
 
-test("watching a PR you've started to review keeps what you decided", async () => {
+// GitHub's own tool is an .exe on Windows, which a script can't stand in for.
+test("watching a PR you've started to review keeps what you decided", { skip: process.platform === "win32" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "tranche-watch-")), up = join(dir, "up"), url = "https://github.com/o/r/pull/1", bin = join(import.meta.dirname, "..", "bin", "tranche.js");
   const git = (...args: string[]) => spawnSync("git", ["-C", up, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" }).stdout.trim(), save = (x: string) => { for (const f of ["a.txt", "b.txt"]) writeFileSync(join(up, f), f + x + "\n"); git("add", "-A"); git("commit", "-qm", "x"); return git("rev-parse", "HEAD"); };
   spawnSync("git", ["init", "-q", up]); git("config", "uploadpack.allowFilter", "true"); git("config", "uploadpack.allowAnySHA1InWant", "true"); const base = save("1"), head = save("2");
