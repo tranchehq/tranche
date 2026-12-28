@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import { named, remapped } from "../src/links.ts";
 import { prepare } from "../src/langs.ts";
-import { finder, implied, unfollowed } from "../src/relies.ts";
+import { finder, implied, MANY, tooMany, unfollowed } from "../src/relies.ts";
 
 type Repo = Record<string, string>;
 before(() => prepare(["a.go", "a.rs", "a.java", "a.cs", "a.cc", "a.php", "a.rb"]));
@@ -57,4 +57,10 @@ test("files that reach others without an import", () => {
 test("a language Tranche can't read isn't passed off as checked", () => {
   for (const p of ["a.kt", "a.swift", "a.ex", "a.sh", "Dockerfile", ".github/workflows/ci.yml"]) assert.ok(unfollowed(p), p);
   for (const p of ["a.ts", "a.py", "a.go", "a.rb", "README.md", "a.json", "a.yml", "logo.png", "LICENSE", ".gitignore", "a.css"]) assert.ok(!unfollowed(p), p);
+});
+
+test("a huge merge reads only the files that look related, and says so", () => {
+  const read: string[] = [], others = [...Array.from({ length: MANY + 1 }, (_, i) => `z/Z${i}.java`), "x/u/User_Name.java"], src = "package x.a;\nimport x.u.User_Name;\nclass A { User_Name u; }\n";
+  const find = finder({ files: () => others, ready: (ps) => read.push(...ps), text: (p) => (p.startsWith("z/") ? "package z;\nclass Z {}\n" : "package x.u;\npublic class User_Name {}\n") });
+  assert.deepEqual(find("x/a/A.java", src, others), ["x/u/User_Name.java"]); assert.deepEqual(read, ["x/u/User_Name.java"]); assert.ok(tooMany("x/a/A.java", others)); assert.ok(!tooMany("x/a/A.java", others.slice(5))); assert.ok(!tooMany("a.ts", others));
 });

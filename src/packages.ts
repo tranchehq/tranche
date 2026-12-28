@@ -120,9 +120,12 @@ const USES: Record<Kind, [RegExp, (name: string, src: string) => boolean]> = {
 };
 /** Lists that sit in a folder of their own, but speak for the project around it. */
 const HOLDER = /(^|\/)(gradle|requirements|patches|\.yarn\/patches)$/;
-/** Which packages a file imports, out of those a package list moved. The list only speaks for files in its folder and below. */
+/** Whether a package list speaks for a file: it does for files in its folder and below, in its own language. */
+export function covers(list: string, path: string): boolean {
+  const kind = listFor(list)?.[1], dir = posix.dirname(list).replace(HOLDER, "") || ".";
+  return !!kind && USES[kind][0].test(path) && (dir === "." || path.startsWith(dir + "/"));
+}
+/** Which packages a file imports, out of those a package list moved. */
 export function importsMoved(path: string, src: string, list: string, moved: string[]): string[] {
-  const kind = listFor(list)?.[1], own = posix.dirname(list), dir = own.replace(HOLDER, "") || ".";
-  if (!kind || !USES[kind][0].test(path) || (dir !== "." && !path.startsWith(dir + "/"))) return [];
-  return moved.filter((n) => n && USES[kind][1](n, src));
+  return covers(list, path) ? moved.filter((n) => n && USES[listFor(list)![1]][1](n, src)) : [];
 }

@@ -13,6 +13,10 @@ const outer = (n: Names) => n.defs.filter((d) => !d.member && !d.owner).map((d) 
 /** Everything a file names, whether by itself or as part of something. */
 const said = (n: Names) => new Set(n.uses.flatMap((u) => [u.name, u.via]));
 
+/** How many changed files in one language are read in full. */
+export const MANY = 300;
+/** Whether a file's name, or its folder's, is mentioned in some code. `words` is that code's words without case or underscores. */
+const hinted = (o: string, words: Set<string>) => { const parts = o.replace(/\.\w+$/, "").split("/").slice(-2); return parts.some((p) => words.has(p.replace(/[^A-Za-z0-9]/g, "").toLowerCase())) || (dirOf(o) === "" && /^(mod|lib)$/.test(parts.at(-1)!)); };
 /** Finds which changed files a Go, Rust, Java, C#, C++, PHP or Ruby file relies on, in one version of the repository. */
 export function finder(v: Version) {
   const memo = <T>(make: (k: string) => T) => { const m = new Map<string, T>(); return (k: string): T => { if (!m.has(k)) m.set(k, make(k)); return m.get(k)!; }; };
@@ -150,13 +154,19 @@ export function finder(v: Version) {
   /** What the file `path` with the text `src` relies on, out of the changed files `others`. */
   return (path: string, src: string, others: string[]): string[] => {
     const lang = langOf(path); if (!lang) return [];
-    const pool = others.filter((o) => langOf(o) === lang); if (!pool.length) return [];
+    let pool = others.filter((o) => langOf(o) === lang);
+    // After a very big merge, reading every changed file could take many minutes. `tooMany` says when that happens.
+    if (pool.length > MANY) { const words = new Set((src.match(/\w+/g) ?? []).map((w) => w.replaceAll("_", "").toLowerCase())); pool = pool.filter((o) => dirOf(o) === dirOf(path) || hinted(o, words)); }
+    if (!pool.length) return [];
     v.ready(pool);
     const guess = new Set(reliesOn(path, pool, new Map([[path, src], ...pool.map((o): [string, string | null] => [o, v.text(o)])]))), rule = RULES[lang], n = names(path, src);
     // A rule that knows for sure wins over matching by name alone.
     return pool.filter((o) => { const on = rule && n && names(o, v.text(o)); return (on ? rule(path, n, src, o, on) : undefined) ?? guess.has(o); });
   };
 }
+
+/** Whether so many files changed that only the likely ones were read for this one. */
+export const tooMany = (path: string, others: string[]) => { const lang = langOf(path); return !!lang && others.filter((o) => langOf(o) === lang).length > MANY; };
 
 /** `//go:embed` puts files into the program. */
 function embeds(path: string, src: string, o: string): boolean {
