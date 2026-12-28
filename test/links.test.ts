@@ -80,6 +80,7 @@ test("Python packages that pass things along are followed", () => {
 test("a Python name only counts as the project's own where it could be", () => {
   const pkg = { "app/__init__.py": "", "app/core/__init__.py": "" }, core = (n: string) => ({ ...pkg, [`app/core/${n}.py`]: "A = 1\n" });
   misses("Python's own module", { "app/a.py": "import logging\n", ...core("logging") }, "app/core/logging.py");
+  misses("Python's own module, and a folder that isn't a package", { "app/a.py": "import logging\n", "tools/x/logging.py": "A = 1\n" }, "tools/x/logging.py");
   misses("a package from outside", { "app/a.py": "import redis\n", ...core("redis") }, "app/core/redis.py");
   hits("next to it", { "app/core/a.py": "import helper\n", ...core("helper") }, "app/core/helper.py");
   hits("by its full path", { "x/a.py": "from app.core.redis import A\n", ...core("redis") }, "app/core/redis.py");

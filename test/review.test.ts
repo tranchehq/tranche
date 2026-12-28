@@ -270,6 +270,7 @@ test("a file that leaves the PR is said in the piece it was part of, or on its o
   const one: Piece[] = [{ title: "All", purpose: "", risk: "low", reason: "", units: c.units.map((u) => u.id) }], r = approve(snapshot(c, one), [1], "Sam", "2026-01-02T00:00:00Z"), next = out(), s = now(next, r);
   assert.equal(s.state.All, "changed"); assert.match(describe(s.all[0]).join("\n"), /something was taken out[\s\S]*b\.txt:1\n\(the PR doesn't change this file any more\)/);
   const again = approve(snapshot(next, regroup(next, r), r.approvals), [1], "Sam", "2026-01-03T00:00:00Z"); assert.equal(now(next, again).state.All, "approved"); assert.deepEqual(now(next, again).gone, []);
+  const landed = readChange(c.repo, (() => { git(c.repo, ["read-tree", c.base]); git(c.repo, ["update-index", "--cacheinfo", `100644,${git(c.repo, ["rev-parse", `${c.head}:b.txt`]).trim()},b.txt`]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); })(), c.head); assert.notEqual(now(landed, r).state.All, "changed", "it's on the base branch now, so nobody took it out");
   const two = approve(snapshot(c, byFile(c)), [2], "Sam", "2026-01-02T00:00:00Z", "no"), pieces = regroup(next, two), t = statuses(next, pieces, buildStep(next, new Set(next.units.map((u) => u.id))).contents, two.approvals); assert.deepEqual(t.dropped, [{ piece: "b.txt", paths: ["b.txt"] }]);
 });
 
