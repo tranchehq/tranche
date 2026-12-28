@@ -20,7 +20,7 @@ export type Generated = "lockfile" | "snapshot" | "generated";
 export function generatedFiles(c: Change): Map<string, Generated> {
   const out = new Map<string, Generated>(), marked = new Map<string, string>();
   try {
-    const raw = git(c.repo, ["check-attr", `--source=${c.base}`, "-z", "linguist-generated", "--", ...c.files.map((f) => f.path)]).split("\0");
+    const raw = git(c.repo, ["check-attr", `--source=${c.base}`, "-z", "--stdin", "linguist-generated"], c.files.map((f) => f.path + "\0").join("")).split("\0");
     for (let i = 0; i + 2 < raw.length; i += 3) marked.set(raw[i], raw[i + 2]);
   } catch { /* older git: fall back to names and headers */ }
   for (const f of c.files) {

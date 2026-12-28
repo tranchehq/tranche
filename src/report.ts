@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LABEL, type Choice } from "./choice.ts";
 import { basicCheckLines } from "./check.ts";
-import { git, latin1, utf8, visible } from "./git.ts";
+import { codeName, git, latin1, utf8, visible } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
 import { ADDED, advicePrompt, askFor, makePlan, readAgain, readPrompts, settle, shortened, type Advise, type Ask, type Read } from "./plan.ts";
@@ -52,7 +52,7 @@ export function reviewSummary({ pieces, gone }: ReturnType<typeof statuses>): st
   const asked = pieces.filter((p) => p.state === "changed" && p.asked).length;
   return [
     `**Your review: ✅ ${n("approved")} still approved · 🟠 ${n("recheck")} to check again · 🔁 ${n("changed")} changed (${read} line${read === 1 ? "" : "s"} to read${asked ? `; ${asked} piece${asked === 1 ? "" : "s"} you sent back` : ""}) · 🔴 ${n("waiting")} waiting for changes · ⚪ ${n("unreviewed")} not reviewed**`, "",
-    ...(gone.length ? [`⚠️ Edits you approved are no longer in the PR: ${gone.map((p) => `\`${utf8(p)}\``).join(", ")}`, ""] : []),
+    ...(gone.length ? [`⚠️ Edits you approved are no longer in the PR: ${gone.map(codeName).join(", ")}`, ""] : []),
   ];
 }
 
@@ -87,14 +87,14 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   const backs = review?.pieces.flatMap((p, i) => (p.state === "changed" && p.asked && p.from ? [i] : [])) ?? [], also = new Set<number>();
   for (const i of backs) {
     let moved: Set<string>; try { moved = new Set(git(c.repo, ["diff", "--name-only", "--no-renames", "-z", review!.pieces[i].from!, c.head]).split("\0")); } catch { continue; }
-    review!.pieces.forEach((p, j) => { if (!p.asked && (p.state === "changed" ? p.fresh.some((f) => moved.has(f.unit.path)) : p.state === "unreviewed" && plan.pieces[j].title === ADDED)) also.add(j + 1); });
+    review!.pieces.forEach((p, j) => { if (!p.asked && (p.state === "changed" ? p.fresh.some((f) => moved.has(f.unit.path)) : p.state === "unreviewed" && plan.pieces[j].title.startsWith(ADDED))) also.add(j + 1); });
   }
 
   const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
   if (advise && stale.length) {
     log(`asking ${LABEL[to.ai]} what to check in ${stale.length} changed piece${stale.length === 1 ? "" : "s"}`);
     try {
-      const text = advicePrompt(src.title, stale.map((i) => { const p = plan.pieces[i], s = review!.pieces[i]; return { number: i + 1, title: p.title, before: p.reason, asked: s.asked?.said ?? [], fresh: s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text}`).join("\n") || "(all of it)", units: c.units.filter((u) => p.units.includes(u.id)) }; }), generated);
+      const text = advicePrompt(src.title, stale.map((i) => { const p = plan.pieces[i], s = review!.pieces[i]; return { number: i + 1, title: p.title, before: p.reason, asked: s.asked?.said ?? [], fresh: (s.fresh.map((f) => `${utf8(f.unit.path)}:${f.at}\n${f.text}`).join("\n") || "(all of it)") + (s.beside?.length ? `\n--- From the base branch, only for context. The author didn't change these lines, so don't call them new or review them\n${s.beside.map((b) => `${utf8(b.path)}:${b.at}\n${b.text}`).join("\n")}` : ""), units: c.units.filter((u) => p.units.includes(u.id)) }; }), generated);
       if (text.length > 600_000) throw new Error("the changes are too large for one request");
       for (const a of await advise(text)) if (stale.includes(a.piece - 1) && a.reason.trim()) plan.pieces[a.piece - 1] = advised(plan.pieces[a.piece - 1], prints, a.risk, a.reason.trim());
     } catch (e) { log(`couldn't get new advice, so the old advice is marked as old: ${(e as Error).message}`); }
@@ -153,7 +153,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
       ...(r.review && r.review.state !== "changed" ? describe(r.review) : []), r.purpose, "",
-      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...bugList(r), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- \`${utf8(p)}\``), "", `See the code: \`${show} ${i + 1}\``, "",
+      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...bugList(r), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- ${codeName(p)}`), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,

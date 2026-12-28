@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { git } from "../src/git.ts";
+import { codeName, git } from "../src/git.ts";
 import type { Piece } from "../src/plan.ts";
 import { approve, describe, edits, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
 import { buildStep, readChange, type Change } from "../src/units.ts";
+import { prepare } from "../src/langs.ts";
 import { change, type Files } from "./helper.ts";
 
 const body = (n: string) => Array.from({ length: 30 }, (_, i) => `${n}${i} = ${i}\n`);
@@ -152,12 +153,12 @@ test("merging the base branch doesn't add reading, but the author's own new line
     const blob = git(c.repo, ["hash-object", "-w", "--stdin"], b(at)).trim(), tree = git(c.repo, ["mktree"], `100644 blob ${blob}\tb.py\n`).trim();
     return git(c.repo, ["commit-tree", tree, ...parents.flatMap((x) => ["-p", x]), "-m", "x"]).trim();
   };
-  const main = { 7: "main\n", 20: "main too\n" }, base = save(main, c.base), merged = (at: Record<number, string>) => readChange(c.repo, base, save({ 5: "mine\n", ...main, ...at }, c.head, base));
+  const main = { 7: "theirs\n", 20: "main too\n" }, base = save(main, c.base), merged = (at: Record<number, string>) => readChange(c.repo, base, save({ 5: "mine\n", ...main, ...at }, c.head, base));
   const quiet = now(merged({}), r).all[0]; assert.equal(quiet.state, "recheck"); assert.match(quiet.notes.join(), /right around them in `b\.py` changed on the base branch/);
   assert.equal(now(merged({}), approve(r, [1], "Sam", T(2), "no")).all[0].state, "waiting");
   const more = now(merged({ 5: "mine 2\n", 28: "main too\n" }), r).all[0], text = describe(more).join("\n");
-  assert.equal(more.state, "changed"); assert.equal(unread(more), 4, "the same text as a base edit, added by the author, still counts");
-  assert.match(text, /\+mine 2/); assert.match(text, /b\.py:29/); assert.doesNotMatch(text, /^[-+]main$/m); assert.match(text, /base branch are left out/);
+  assert.equal(more.state, "changed"); assert.equal(unread(more), 4, "the same text as a base edit, added by the author, still counts, but the base edit itself doesn't");
+  assert.match(text, /\+mine 2/); assert.equal(text.match(/^\+main too$/gm)?.length, 2); assert.doesNotMatch(text, /^[-+]theirs$/m); assert.match(text, /only came from the base branch: \d+ lines? in `b\.py` \(near line /);
 });
 
 test("edits close together are shown once, as git diff would", () => {
@@ -168,4 +169,73 @@ test("edits close together are shown once, as git diff would", () => {
   assert.deepEqual(near.slice(2).map((l) => l[0] + l.slice(1).split(" ")[0]), [" b9", " b10", " b11", "-b12", "+b12", " b13", "-b14", "+b14", " b15", " b16", " b17", " b18", " b19", "-b20", "+b20", " b21", " b22", " b23"]);
   const far = shown(12, 25); assert.equal(far.filter((l) => l.startsWith("@@")).length, 2, "edits far apart stay apart"); assert.ok(!far.some((l) => /b18/.test(l)));
   assert.equal(shown(12, 13).filter((l) => /^[-+]b/.test(l)).length, 4, "edits side by side keep every line");
+});
+
+test("a new package version reopens the code that imports it, and nothing else", () => {
+  const c = change({ "a.ts": "", "b.ts": "", "package.json": "{}" }, { "a.ts": "import { roles } from \"aria-query\";\n", "b.ts": "export const b = 1; // aria-query\n", "package.json": `{ "dependencies": { "aria-query": "5.3.1" }, "exports": { ".": "./b.ts" } }` });
+  const r = approve(snapshot(c, byFile(c)), [1, 2, 3], "Sam", T(1)), after = (files: Files) => now(push(c, { ...START, "a.ts": "import { roles } from \"aria-query\";\n", "b.ts": "export const b = 1; // aria-query\n", ...files }, { "a.ts": "", "b.ts": "", "package.json": "{}" }), r);
+  const s = after({ "package.json": `{ "dependencies": { "aria-query": "5.1.0" }, "exports": { ".": "./b.ts" } }` });
+  assert.equal(s.state["a.ts"], "recheck"); assert.equal(s.state["b.ts"], "approved", "a comment isn't an import"); assert.match(s.all[0].notes.join(), /it imports `aria-query`, whose version changed/);
+  const same = after({ "b.ts": "export const b = 2;\n", "package.json": `{ "dependencies": { "aria-query": "5.3.1" }, "exports": { ".": "./b.ts" } }` });
+  assert.equal(same.state["package.json"], "approved", "listing a file it publishes isn't using it"); assert.equal(same.state["a.ts"], "approved");
+});
+
+test("a base edit that new lines depend on is shown with them", () => {
+  const b = (at: Record<number, string>) => "def f():\n" + body("    b").map((l, i) => at[i] ?? l).join("");
+  const c = change({ "b.py": b({}) }, { "b.py": b({ 5: "    mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
+  const save = (at: Record<number, string>, ...parents: string[]) => { const blob = git(c.repo, ["hash-object", "-w", "--stdin"], b(at)).trim(), tree = git(c.repo, ["mktree"], `100644 blob ${blob}\tb.py\n`).trim(); return git(c.repo, ["commit-tree", tree, ...parents.flatMap((x) => ["-p", x]), "-m", "x"]).trim(); };
+  const main = { 15: "    role = find()\n", 27: "    other = 1\n" }, base = save(main, c.base), s = now(readChange(c.repo, base, save({ 5: "    role = None\n", ...main }, c.head, base)), r).all[0], text = describe(s).join("\n");
+  assert.match(text, /\+ {4}role = find/); assert.doesNotMatch(text, /other = 1/); assert.match(text, /2 lines in `b\.py` \(near line 29\)/);
+  assert.equal(unread(s), 2, "lines from the base branch aren't the author's"); const [mine, theirs] = text.split("From the base branch, not this PR"); assert.doesNotMatch(mine, /find/); assert.match(theirs, /share a name with 2 lines[\s\S]*\+ {4}role = find/);
+});
+
+test("a file that only became runnable says so, and odd file names are shown whole", () => {
+  const c = change({ x: "1" }, { "r.sh": "echo\n" }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
+  const blob = c.files[0].newSha, x = git(c.repo, ["ls-tree", c.base]), tree = git(c.repo, ["mktree"], `100755 blob ${blob}\tr.sh\n${x}`).trim(), head = git(c.repo, ["commit-tree", tree, "-p", c.head, "-m", "x"]).trim();
+  const s = now(readChange(c.repo, c.base, head), r).all[0], text = describe(s).join("\n");
+  assert.equal(s.state, "changed"); assert.match(text, /no new lines, but what kind of file it is/); assert.match(text, /from 100644 to 100755, so now it can be run as a program/);
+  const b = change({ x: "1" }, { "p.png": Buffer.from([137, 0, 1]) }), seen = approve(snapshot(b, byFile(b)), [1], "Sam", T(1)), other = change({ x: "1" }, { "p.png": Buffer.from([137, 0, 2]) });
+  assert.match(describe(now(other, seen).all[0])[0], /can't be shown as lines/);
+  assert.equal(codeName("a`b.ts"), "`` a`b.ts ``"); assert.equal(codeName("a.ts"), "`a.ts`");
+});
+
+test("something the base branch changed counts in every language, and unreadable ones say so", async () => {
+  await prepare(["a.go"]);
+  const mine: Files = { "a/a.go": "package a\n\nimport \"e.co/m/u\"\n\nfunc A() int { return u.U() }\n", "a.kt": "fun a() = 1\n" }, u = (n: number) => ({ "go.mod": "module e.co/m\n", "u/u.go": `package u\n\nfunc U() int { return ${n} }\n` });
+  const c = change({ ...START, ...u(1) }, mine), r = approve(snapshot(c, byFile(c)), [1, 2], "Sam", T(1)), after = push(c, { ...mine, "a.py": null, "b.py": null, "use.py": null }, u(2)), s = now(after, r);
+  assert.equal(s.state["a/a.go"], "recheck"); assert.match(s.all[Object.keys(s.state).indexOf("a/a.go")].notes.join(), /it uses `u\/u\.go`/);
+  const kt = describe(s.all.find((x) => x.state === "approved")!)[0]; assert.match(kt, /Tranche can't follow what `a\.kt` uses, so that wasn't checked/); assert.doesNotMatch(kt, /can see it uses/);
+});
+
+test("the base branch's edits are told apart without any history, as in a downloaded PR", () => {
+  const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join(""), START_B = { "b.py": b({}) };
+  const c = change(START_B, { "b.py": b({ 5: "mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1)), main = { 20: "from main\n", 22: "main too\n" };
+  // `push` makes commits with no parents, so Git can't find where they meet.
+  const next = push(c, { "a.py": null, "use.py": null, "b.py": b({ 5: "mine 2\n", ...main }) }, { "a.py": null, "use.py": null, "b.py": b(main) }), s = now(next, r).all[0], text = describe(s).join("\n");
+  assert.throws(() => git(c.repo, ["merge-base", c.head, next.base])); assert.equal(unread(s), 2); assert.match(text, /only came from the base branch: 4 lines in `b\.py`/); assert.doesNotMatch(text, /^\+from main/m);
+});
+
+test("a push that undoes or weakens the base branch's change shows it, however it got there", () => {
+  const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join(""), drop = { "a.py": null, "use.py": null };
+  const c = change({ "b.py": b({}) }, { "b.py": b({ 5: "mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
+  const after = (main: Record<number, string>, mine: Record<number, string>) => { const s = now(push(c, { ...drop, "b.py": b(mine) }, { ...drop, "b.py": b(main) }), r).all[0]; return { ...s, text: describe(s).join("\n") }; };
+  const undone = after({ 20: "check(user)\n" }, { 5: "mine\n" }); assert.equal(undone.state, "changed"); assert.equal(unread(undone), 2); assert.match(undone.text, /^-check\(user\)\n\+b20 = 20$/m);
+  const some = after({ 12: "safe\n", 20: "check(user)\n" }, { 5: "mine\n", 12: "safe\n" }); assert.match(some.text, /^-check\(user\)$/m); assert.doesNotMatch(some.text, /^[+-]safe/m);
+  const weak = after({ 20: "check(user)\n" }, { 5: "mine\n", 20: "check(None)\n" }); assert.match(weak.text, /^-check\(user\)\n\+check\(None\)$/m);
+  const beside = after({ 6: "check(user)\n" }, { 5: "mine\n" }); assert.match(beside.text, /^-check\(user\)$/m);
+  const third = after({ 5: "check(user)\n" }, { 5: "other\n" }); assert.match(third.text, /^-check\(user\)\n\+other$/m, "a conflict settled in a third way");
+  const kept = after({ 20: "check(user)\n" }, { 5: "mine\n", 20: "check(user)\n" }); assert.equal(kept.state, "recheck"); assert.doesNotMatch(kept.text, /check\(user\)/);
+});
+
+test("an approved edit that's taken out is mentioned, even when its file has other unread edits", () => {
+  const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join(""), c = change({ "b.py": b({}) }, { "b.py": b({ 5: "one\n", 20: "check(user)\n" }) });
+  const pieces = c.units.map((u, i): Piece => ({ title: `P${i}`, purpose: "", risk: "low", reason: "", units: [u.id] })), r = approve(snapshot(c, pieces), [2], "Sam", T(1));
+  assert.deepEqual(now(c, r).gone, []); assert.deepEqual(now(push(c, { "a.py": null, "use.py": null, "b.py": b({ 5: "one\n" }) }, { "a.py": null, "use.py": null }), r).gone, ["b.py"]);
+});
+
+test("a file with an accent in its name, or one the PR marks as binary, is still shown", () => {
+  const c = change({ "src/prüfung.py": "a = 1\nb = 2\n" }, { "src/prüfung.py": "a = 1\nos.system(x)\n" });
+  assert.equal(c.units.length, 1); assert.match(c.units[0].text, /\+os\.system\(x\)/); assert.equal(c.units[0].added, 1);
+  const hide = change({ "a.js": "a\nb\n" }, { "a.js": "a\nevil()\n", ".gitattributes": "a.js -diff\n" });
+  assert.match(hide.units.find((u) => u.path === "a.js")!.text, /\+evil\(\)/);
 });

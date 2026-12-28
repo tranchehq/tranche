@@ -46,6 +46,8 @@ export function choose(flag?: string, env: NodeJS.ProcessEnv = process.env, rule
   return { ...r, model: r.model ?? (env.TRANCHE_MODEL || undefined) };
 }
 
+/** The model Claude Code is asked to use when nobody chose one. */
+export const CLAUDE_MODEL = "sonnet";
 export const LOG = join(DATA, "requests.jsonl");
 /** Where a request goes, in words. */
 export const target = (c: Choice) => c.ai === "claude" ? "Anthropic, through Claude Code" : c.ai === "copilot" ? "GitHub Copilot" : `${ollamaUrl(c.host).origin} ${isHere(ollamaUrl(c.host)) ? "(this computer)" : "(another computer)"}`;
@@ -61,7 +63,7 @@ export function where(c: Choice, file = LOG): string {
   const mine = c.lock && [c.lock, dirname(c.lock)].some((f) => { try { accessSync(f, constants.W_OK); return true; } catch { return false; } });
   const last = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").slice(-10).map((l) => { const r = JSON.parse(l); return `  ${r.when.slice(0, 16).replace("T", " ")}  ${r.about ?? ""}  ${r.bytes} bytes  to ${r.to}`; }) : [];
   return [
-    `Code is sent to: ${target(c)}`, `Model: ${c.model ?? (c.ai === "ollama" ? "not chosen yet" : "the default")}`,
+    `Code is sent to: ${target(c)}`, `Model: ${c.model ?? (c.ai === "ollama" ? "not chosen yet" : c.ai === "claude" ? `${CLAUDE_MODEL}, unless you set TRANCHE_MODEL` : "whichever Copilot picks")}`,
     c.lock ? `Locked by: ${c.lock}` : "Not locked: --ai, TRANCHE_AI and OLLAMA_HOST can change this.",
     ...(mine ? ["Warning: your account can change that file, so it isn't really locked for you."] : []),
     "", last.length ? `Latest requests, from ${file}:` : "Nothing has been sent yet.", ...last,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { git } from "../src/git.ts";
 import { linker, named } from "../src/links.ts";
 import { change, type Files } from "./helper.ts";
 
@@ -13,6 +14,9 @@ const alias = `{ // comments are allowed\n "compilerOptions": { "baseUrl": ".", 
 test("a change behind an index file is seen, however it's passed along", () => {
   const via = (index: string, use = `import { pick } from "./ui";`, more: Files = {}) => ({ "a.ts": use, "ui/index.ts": index, "ui/select.ts": SELECT, "ui/other.ts": "export const other = 1;\n", ...more });
   hits("named", via(`export { pick } from "./select";`));
+  hits("in an object", via(`import { pick } from "./select";\nexport const api = { pick };`, `import { api } from "./ui";`));
+  hits("in a default object", via(`import { pick } from "./select";\nexport default { nested: { pick } } as const;`, `import api from "./ui";`));
+  hits("in a named object", via(`import { pick } from "./select";\nconst api = { pick };\nexport { api };`, `import { api } from "./ui";`));
   hits("star", via(`export * from "./select";`));
   hits("renamed", via(`export { default as pick } from "./select.js";`));
   hits("import, then export", via(`import { pick as p } from "./select";\nexport { p as pick };`));
@@ -78,6 +82,8 @@ test("a file named by its path counts as used, in any language", () => {
   assert.ok(uses("snap/build.yaml", "command: snap/launch\n", "snap/launch")); assert.ok(uses("a/x.rb", `load "helper.data"`, "a/helper.data"));
   assert.ok(!uses("app/Make.php", "<?php\n$this->path('/stubs/view.stub');", "app/stubs/view.inline.stub")); assert.ok(!uses("a.sh", "run stubs/view.stub.bak", "stubs/view.stub"), "a longer name is another file");
   assert.ok(!uses("a/x.rb", `load "helper.data"`, "b/helper.data"), "same name in another folder"); assert.ok(!uses("docs/a.md", "see src/a.go", "src/a.go"), "documents only mention it");
+  assert.ok(!uses("eslint.config.js", `export default [{ ignores: ["src/data.js"] }];`, "src/data.js"), "a linter only skips it");
+  assert.ok(uses("package.json", `{ "scripts": { "x": "node scripts/x.js" } }`, "scripts/x.js")); assert.ok(!uses("package.json", `{ "exports": "./src/index.js" }`, "src/index.js"), "publishing isn't using");
   assert.ok(!uses("a.go", "package a\n// see src/b.go\n", "src/b.go"), "comments only mention it");
 });
 
@@ -87,4 +93,11 @@ test("a build tool's own kind of import is followed by its path", () => {
   misses("a plugin's own module", at("astro:content"), "templates/jobs/select.ts");
   for (const outside of ["node:fs/promises", "cloudflare:workers", "npm:left/pad"]) misses(outside, at(outside), "templates/jobs/select.ts");
   assert.equal(follow(at("worker:gone/thing"), ["templates/jobs/select.ts"]).unsure.length, 1, "a path that leads nowhere is said to be unsure");
+});
+
+test("imports are followed through symbolic links", () => {
+  const c = change({}, { "a.ts": `import { pick } from "./lib/select";`, "b.ts": `import { pick } from "./one";`, "ui/select.ts": SELECT }), link = (to: string) => git(c.repo, ["hash-object", "-w", "--stdin"], to).trim();
+  git(c.repo, ["read-tree", c.head]); for (const [p, to] of [["lib", "ui"], ["one.ts", "ui/select.ts"]]) git(c.repo, ["update-index", "--add", "--cacheinfo", `120000,${link(to)},${p}`]);
+  const follow = linker(c.repo, git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim());
+  for (const p of ["a.ts", "b.ts"]) assert.deepEqual([...follow([p], ["ui/select.ts"]).used.keys()], ["ui/select.ts"], p);
 });

@@ -31,6 +31,10 @@ test("a review from the first split to the last approval, on a local branch", ()
   assert.equal(git("branch", "--list", "tranche/*").stdout.trim().split("\n").length, 2, "branches of the first version are gone");
   extra = {}; const third = report(); assert.match(third.stdout, /\*\*What to check:\*\* .*new warning[\s\S]*-b2\n\+b3/); assert.doesNotMatch(third.stdout, /old warning 2|not asked for/); assert.match(third.stdout, /old warning 1/);
   assert.doesNotMatch(report().all, /asking Claude/, "the same version isn't asked about twice");
+  assert.match(tranche("undo", ...at, "1").all, /Took back .*1\. Part 1/); assert.match(tranche("undo", ...at, "1").all, /nothing to take back/); assert.match(report().stdout, /1 not reviewed/); assert.match(tranche("approve", ...at, "1-1").all, /Approved 1/);
+  for (const bad of ["all", "2-1", "1.5"]) assert.match(tranche("approve", ...at, bad).all, new RegExp(`"${bad}" isn't a piece number.*1-3`));
+  assert.match(tranche("--repo", join(dir, "nope"), "--head", "feat/x", "--base", "main").all, /no folder at .*nope/); assert.match(tranche("--repo", dir, "--head", "feat/x", "--base", "main").all, /isn't a Git repository/);
+  writeFileSync(join(repo, "a.txt"), "not committed\n"); assert.match(report().all, /1 file has edits that aren't committed/); git("checkout", "--", "a.txt"); assert.doesNotMatch(report().all, /aren't committed/);
   tranche("approve", ...at, "2"); const done = report(); assert.match(done.stdout, /2 still approved/); assert.doesNotMatch(done.all, /tranche approve/);
   save({ "new.txt": "n\n" }, "a new file"); assert.match(report().all, /asking Claude what to check in 1 changed piece/, "files that are new to the PR get advice too");
   git("branch", "tranche/mine"); save({ "b.txt": "b4\n" }, "more"); report(); assert.match(git("branch").stdout, /tranche\/mine/, "other people's branches stay");
