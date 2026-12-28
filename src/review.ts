@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { sameProgram } from "./check.ts";
 import { codeName, git, latin1, utf8, visible } from "./git.ts";
-import { reliesOn } from "./langs.ts";
-import { linker, named } from "./links.ts";
+import { version as versionOf } from "./files.ts";
+import { linker, named, remapped } from "./links.ts";
 import { importsMoved, isPackageList, movedPackages } from "./packages.ts";
 import { ADDED, type Piece } from "./plan.ts";
+import { cantFollow, finder, implied, unfollowed } from "./relies.ts";
 import { changedLines, DIFF, hunksIn, lines, type Change, type Unit } from "./units.ts";
 
 /** One edit as a reviewer saw it. `print` changes if the edit or the code right around it changes. */
@@ -130,6 +131,8 @@ export type Status = {
   because?: string[]; see?: number[];
   /** Who asked for changes the last time this was read, and what they said. */
   asked?: { by: string; said: string[] };
+  /** Files in an approved piece whose links to other files can't be followed, when other files changed. */
+  blind?: string[];
   /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
   fresh: { unit: Unit; at: number; text: string; lines: number; /** Carries straight on from the one before it. */ on?: boolean; /** Only the kind of file changed, like its permission to run. */ mode?: boolean }[];
   /** The version it was last read in. */
@@ -205,10 +208,10 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || mode || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(mode ? { mode: true } : {}), ...(h && shown.get(h)!.on ? { on: true } : {}) };
     });
   };
-  const texts = new Map<string, string | null>(), text = (head: string, path: string) => {
-    const k = `${head}:${path}`; if (!texts.has(k)) { let t: string | null = null; try { t = git(c.repo, ["show", k]); } catch { /* it isn't in that version */ } texts.set(k, t); }
-    return texts.get(k)!;
-  };
+  const versions = new Map<string, ReturnType<typeof versionOf> & { relies: ReturnType<typeof finder> }>(), at = (head: string) => {
+    if (!versions.has(head)) { const v = versionOf(c.repo, head); versions.set(head, { ...v, relies: finder(v) }); }
+    return versions.get(head)!;
+  }, text = (head: string, path: string) => at(head).text(path);
   const out = pieces.map((p): Status => {
     const us = c.units.filter((u) => p.units.includes(u.id)), got = us.map((u) => ok.get(es.get(u.id)!.print)).filter((a) => a !== undefined);
     const by = [...new Set(got.map((a) => `${a.by} on ${a.when.slice(0, 10)} (version ${a.head.slice(0, 7)})`))];
@@ -233,7 +236,12 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     }
     const own = [...mine].filter((x) => moved.has(x)), others = [...moved].filter((x) => !mine.has(x)), used = new Set<string>();
     const links = follow(mine, others); for (const x of links.used.keys()) used.add(x);
-    for (const path of mine) for (const hit of [...reliesOn(path, others, contents), ...named(path, contents.get(path) ?? "", others)]) used.add(hit);
+    for (const path of mine) {
+      const src = contents.get(path) ?? "", isModule = (o: string) => [c.head, ...heads].some((h) => at(h).mode(o) === "160000");
+      // What it uses may only be in the new version, or only in the one that was read.
+      for (const hit of [...[c.head, ...heads].flatMap((h) => at(h).relies(path, src, others)), ...named(path, src, others)]) used.add(hit);
+      for (const o of others) if (!used.has(o) && heads.some((h) => implied(path, src, o, text(h, o), text(c.head, o), isModule(o)) || remapped(path, src, o, text(h, o), text(c.head, o)))) used.add(o);
+    }
     // A change to nothing but comments or layout can't affect the code that uses it.
     for (const path of used) if (heads.every((head) => sameProgram(path, text(head, path), text(c.head, path)))) used.delete(path);
     // A package list, like package.json, matters to the code that imports a package whose version moved.
@@ -246,8 +254,8 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${[...used].map(name).join(", ")}, which changed`] : []), ...(packs.size ? [`it imports ${code(packs.keys())}, whose version changed`] : []), ...(used.size || packs.size ? [] : links.unsure.map((x) => `${x}, so Tranche can't tell if what it needs changed`))];
     const because = [...new Set([...own, ...used, ...[...packs.values()].flatMap((x) => [...x])])];
     if (asks.length) return { state: "waiting", notes, fresh: [], because, ...asked };
-    const over = [...new Set(got.map((a) => a.over).filter(Boolean))];
-    return notes.length ? { state: "recheck", notes, fresh: [], because } : { state: "approved", notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
+    const blind = [...mine].filter(unfollowed), over = [...new Set(got.map((a) => a.over).filter(Boolean))];
+    return notes.length ? { state: "recheck", notes, fresh: [], because } : { state: "approved", ...(others.length && blind.length ? { blind } : {}), notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
   });
   for (const s of out) if (s.because?.length) s.see = out.flatMap((o, i) => (o !== s && o.fresh.some((f) => s.because!.includes(f.unit.path)) ? [i + 1] : []));
   const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));
@@ -263,7 +271,7 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   const said = s.asked?.said.flatMap((x) => [`> ${clean(x.replace(/\s+/g, " "))}`, ""]) ?? [], who = clean(s.asked?.by ?? "");
   const see = s.see?.length ? ` The new lines are shown in piece${s.see.length > 1 ? "s" : ""} ${s.see.join(", ").replace(/, (\d+)$/, " and $1")}, so check whether they affect this one.` : "";
   if (s.state === "unreviewed") return ["⚪ **Not reviewed yet**", ""];
-  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. Nothing in it, or in what it directly uses, changed since.`, ""];
+  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. ${s.blind?.length ? `Nothing in it changed since. ${cantFollow(s.blind, codeName)}` : "Nothing in it, or in what it directly uses, changed since."}`, ""];
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
   // An edit that's the same as before has nothing to show, unless that's all there is.

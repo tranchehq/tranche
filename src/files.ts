@@ -1,0 +1,40 @@
+import { git } from "./git.ts";
+
+/** Whether a copy was downloaded without file contents, which Git then gets when they're needed. */
+const partial = new Map<string, boolean>();
+const isPartial = (repo: string) => {
+  if (!partial.has(repo)) { let p = false; try { p = !!git(repo, ["config", "--get-regexp", "^remote\\..*\\.(promisor|partialclonefilter)$"]); } catch { /* a full copy */ } partial.set(repo, p); }
+  return partial.get(repo)!;
+};
+
+/** The contents of many blobs in one go. One that can't be found is null. */
+export function blobs(repo: string, ids: string[]): Map<string, string | null> {
+  const want = [...new Set(ids)], got = new Map<string, string | null>(); if (!want.length) return got;
+  // PRs are downloaded without file contents. Get these in one go: Git would otherwise ask for them one at a time.
+  if (isPartial(repo)) try {
+    const lack = git(repo, ["cat-file", "--batch-check"], want.join("\n") + "\n", { GIT_NO_LAZY_FETCH: "1" }).split("\n").flatMap((l) => (l.endsWith(" missing") ? [l.split(" ")[0]] : []));
+    if (lack.length) git(repo, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "origin"], lack.join("\n") + "\n");
+  } catch { /* Git still gets them below, only slower */ }
+  const out = git(repo, ["cat-file", "--batch"], want.join("\n") + "\n");
+  let at = 0;
+  for (const id of want) {
+    const end = out.indexOf("\n", at), size = out.slice(at, end).match(/^[0-9a-f]+ blob (\d+)$/)?.[1];
+    at = end + 1; if (size === undefined) { got.set(id, null); continue; }
+    got.set(id, out.slice(at, at + +size)); at += +size + 1;
+  }
+  return got;
+}
+
+/** The files in one version of the repository. Links and submodules are only listed in `modes`, since they have no code of their own. */
+export function version(repo: string, head: string) {
+  let ids: Map<string, string> | undefined; const modes = new Map<string, string>(), text = new Map<string, string | null>();
+  const tree = () => {
+    if (!ids) { ids = new Map(); for (const l of git(repo, ["ls-tree", "-r", "-z", head]).split("\0")) if (l) { const path = l.slice(l.indexOf("\t") + 1), [mode, , id] = l.split(/[ \t]/); modes.set(path, mode); if (mode.startsWith("100")) ids.set(path, id); } }
+    return ids;
+  };
+  const ready = (paths: string[]) => {
+    const need = [...new Set(paths)].filter((p) => !text.has(p)), got = blobs(repo, need.flatMap((p) => tree().get(p) ?? []));
+    for (const p of need) text.set(p, got.get(tree().get(p) ?? "") ?? null);
+  };
+  return { files: () => [...tree().keys()], text: (p: string) => { if (!text.has(p)) ready([p]); return text.get(p)!; }, ready, mode: (p: string) => { tree(); return modes.get(p); } };
+}

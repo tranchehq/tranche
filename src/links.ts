@@ -3,7 +3,8 @@ import ts from "typescript";
 import { factsFor } from "./check.ts";
 import { codeOnly } from "./comments.ts";
 import { isPackageList } from "./packages.ts";
-import { git, latin1, utf8 } from "./git.ts";
+import { blobs } from "./files.ts";
+import { codeName, git, latin1, utf8 } from "./git.ts";
 
 /** Something a file loads. No `name` means all of it. `prefix` is a path that's only finished while the program runs. */
 export type Use = { mod: string; name: string | null; level?: number; prefix?: boolean; /** Only text that looks like a path, so not finding it means nothing. */ soft?: boolean };
@@ -28,7 +29,7 @@ function jsLinks(path: string, src: string): Links {
   };
   const walk = (n: ts.Node, shown: string | null | undefined): void => {
     if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isImportEqualsDeclaration(n)) return top(n);
-    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => walk(d, ts.isIdentifier(d.name) ? d.name.text : null));
+    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
     if (ts.isExportAssignment(n)) { if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
     if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer) && ts.isIdentifier(n.initializer.expression) && n.initializer.expression.text === "require") {
       const mod = text(n.initializer.arguments[0]);
@@ -85,24 +86,12 @@ const add = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const at = m.get(k); if (at)
 /** Finds which of the changed files another file relies on, directly or through files that only pass things along, like an index file. */
 export function linker(repo: string, head: string) {
   const text = new Map<string, string | null>(), known = new Map<string, Links>();
-  let files: string[] | undefined, here = new Map<string, string>(), partial = false, configs: Config[] = [], packages: Package[] = [], outside = new Set<string>();
+  let files: string[] | undefined, here = new Map<string, string>(), configs: Config[] = [], packages: Package[] = [], outside = new Set<string>();
   const byKey = new Map<string, string[]>();
 
   const read = (paths: string[]) => {
-    const need = [...new Set(paths)].filter((p) => !text.has(p) && here.has(p)); if (!need.length) return;
-    const ids = need.map((p) => here.get(p)!), list = [...new Set(ids)].join("\n") + "\n";
-    // PRs are downloaded without file contents. Get these in one go: Git would otherwise ask for them one at a time.
-    if (partial) try {
-      const lack = git(repo, ["cat-file", "--batch-check"], list, { GIT_NO_LAZY_FETCH: "1" }).split("\n").flatMap((l) => (l.endsWith(" missing") ? [l.split(" ")[0]] : []));
-      if (lack.length) git(repo, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "origin"], lack.join("\n") + "\n");
-    } catch { /* Git still gets them below, only slower */ }
-    const out = git(repo, ["cat-file", "--batch"], ids.join("\n") + "\n");
-    let at = 0;
-    for (const p of need) {
-      const end = out.indexOf("\n", at), size = out.slice(at, end).match(/^[0-9a-f]+ blob (\d+)$/)?.[1];
-      at = end + 1; if (size === undefined) { text.set(p, null); continue; }
-      text.set(p, out.slice(at, at + +size)); at += +size + 1;
-    }
+    const need = [...new Set(paths)].filter((p) => !text.has(p) && here.has(p)), got = blobs(repo, need.map((p) => here.get(p)!));
+    for (const p of need) text.set(p, got.get(here.get(p)!) ?? null);
   };
   const keys = (p: string) => { const a = p.replace(/\.(d\.[mc]?ts|[mc]?[jt]sx?|vue|svelte|astro|json)$/, ""), b = a.replace(/\.(ios|android|native|web)$/, ""); return new Set([p, a, b, b.replace(/(^|\/)index$/, "")]); };
   const setUp = () => {
@@ -110,7 +99,6 @@ export function linker(repo: string, head: string) {
     // Only ordinary files: a link or a submodule has no code of its own.
     here = new Map(git(repo, ["ls-tree", "-r", "-z", head]).split("\0").flatMap((l): [string, string][] => (l.startsWith("100") ? [[l.slice(l.indexOf("\t") + 1), l.split(/[ \t]/)[2]]] : [])));
     files = [...here.keys()];
-    try { partial = !!git(repo, ["config", "--get-regexp", "^remote\\..*\\.(promisor|partialclonefilter)$"]); } catch { /* a full copy */ }
     for (const p of files) for (const k of keys(p)) add(byKey, k, p);
     const own = files.filter((p) => !/(^|\/)node_modules\//.test(p)), cfg = own.filter((p) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(p)), pkg = own.filter((p) => /(^|\/)package\.json$/.test(p));
     read([...cfg, ...pkg]);
@@ -201,7 +189,7 @@ export function linker(repo: string, head: string) {
     extra = others; extraKeys = new Map(); for (const p of others) for (const k of keys(p)) add(extraKeys, k, p);
     changed = new Set(others); pys = new Map();
     for (const p of new Set([...files!, ...others])) if (/\.pyi?$/.test(p)) add(pys, posix.basename(stem(p)), p);
-    const done = new Set<string>(), say = (p: string, why: string) => { if (others.some((o) => (p.endsWith(".py") ? /\.pyi?$/ : CODE).test(o))) unsure.add(`\`${utf8(p).replace(/[`\n]/g, "")}\` ${why}`); };
+    const done = new Set<string>(), say = (p: string, why: string) => { if (others.some((o) => (p.endsWith(".py") ? /\.pyi?$/ : CODE).test(o))) unsure.add(`${codeName(p)} ${why}`); };
     const clean = (s: string) => s.replace(/[`\s]/g, "").slice(0, 80);
     let next: { file: string; use: Use; first: string }[] = [];
     linksOf(start);
@@ -234,9 +222,18 @@ export function linker(repo: string, head: string) {
   };
 }
 
+/** Whether a tsconfig sends one of a file's imports somewhere else than before. */
+export function remapped(path: string, src: string, config: string, was: string | null, now: string | null): boolean {
+  if (!CODE.test(path) || !/(^|\/)[jt]sconfig[^/]*\.json$/.test(config) || (config.includes("/") && !path.startsWith(posix.dirname(config) + "/"))) return false;
+  const read = (t: string | null) => { const o = ts.parseConfigFileTextToJson(config, t ?? "").config?.compilerOptions ?? {}; return { base: JSON.stringify(o.baseUrl), paths: new Map(Object.entries(o.paths ?? {}).map(([k, v]) => [k, JSON.stringify(v)])) }; };
+  const a = read(was), b = read(now), moved = [...new Set([...a.paths.keys(), ...b.paths.keys()])].filter((k) => a.base !== b.base || a.paths.get(k) !== b.paths.get(k));
+  return jsLinks(path, utf8(src)).uses.some((u) => !/^\.\.?(\/|$)/.test(u.mod) && moved.some((k) => { const [x, y] = k.split("*"); return k !== "*" && (y === undefined ? u.mod === k : u.mod.startsWith(x) && u.mod.endsWith(y)); }));
+}
+
 const PROSE = /\.(mdx?|txt|rst|adoc|snap|lock|svg)$|(^|\/)(CHANGELOG|LICENSE)/i;
 /** Settings for tools that check or format code. The files they name are mostly ones to skip. */
 const IGNORES = /(^|\/)(\.?(eslint|prettier|oxfmt|oxlint|stylelint|biome|markdownlint|ruff|flake8|rubocop|golangci)[^/]*|\.[a-z]+ignore|\.gitattributes|CODEOWNERS)$/i;
+const LOOSE = /\.(sh|bash|zsh|fish|ps1|bat|cmd|mk)$|(^|\/)(Dockerfile[^/]*|[^/]*\.Dockerfile|Makefile|Procfile|Justfile)$/i;
 /** Which of `others` a file names by path, like a template, a script or a config file. It needs the folder too, unless they share one. */
 export function named(path: string, src: string, others: string[]): string[] {
   if (PROSE.test(path) || IGNORES.test(path)) return [];
@@ -245,7 +242,10 @@ export function named(path: string, src: string, others: string[]): string[] {
   if (isPackageList(path)) try { text = JSON.stringify(JSON.parse(src).scripts ?? ""); } catch { return []; }
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return others.filter((o) => {
-    const [dir, file] = o.split("/").slice(-2); if (!file || !text.includes(file)) return false;
-    return new RegExp(`(^|[^\\w.-])${esc(dir)}/${esc(file)}(?![\\w-]|\\.\\w)`).test(text) || (posix.dirname(o) === posix.dirname(path) && new RegExp(`(["'\`])(\\./|/)?${esc(file)}\\1`).test(text));
+    // A workflow uses a local action by naming its folder.
+    const to = o.replace(/^(\.github\/.+)\/action\.ya?ml$/, "$1"), file = posix.basename(to), dir = posix.basename(posix.dirname(to)); if (!text.includes(file)) return false;
+    if (dir !== "." && dir && new RegExp(`(^|[^\\w.-])${esc(dir)}/${esc(file)}(?![\\w-]|\\.\\w)`).test(text)) return true;
+    // In a script or a Dockerfile, a name doesn't need quotes.
+    return posix.dirname(o) === posix.dirname(path) && (new RegExp(`(["'\`])(\\./|/)?${esc(file)}\\1`).test(text) || (LOOSE.test(path) && new RegExp(`(^|[\\s="'(/])${esc(file)}(?![\\w-]|\\.\\w)`, "m").test(text)));
   });
 }

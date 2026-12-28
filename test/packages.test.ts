@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { importsMoved, movedPackages } from "../src/packages.ts";
+import { importsMoved, isPackageList, movedPackages } from "../src/packages.ts";
 
 test("a version change is seen in every kind of package list", () => {
   const moved = (path: string, text: (v: string) => string, want: string[]) => { assert.deepEqual(movedPackages(path, text("1.0.0"), text("2.0.0")), want, path); assert.deepEqual(movedPackages(path, text("1.0.0"), text("1.0.0")), []); };
@@ -18,6 +18,21 @@ test("a version change is seen in every kind of package list", () => {
   moved("Cargo.lock", (v) => `[[package]]\r\nname = "serde"\r\nversion = "${v}"\r\n`, ["serde"]);
   moved("Gemfile", (v) => `gem "rails", "${v}"\ngem 'b'\n`, ["rails"]);
   moved("Gemfile.lock", (v) => `GEM\n  specs:\n    rails (${v})\n      b (= 1)\n`, ["rails"]);
+  moved("package.json", (v) => `{"pnpm":{"overrides":{"a>@b/c@^1":"${v}"}},"overrides":{"d":"${v}"}}`, ["d", "@b/c"]);
+  moved("package-lock.json", (v) => `{"packages":{"node_modules/a":{"version":"1.0.0","resolved":"git+ssh://git@github.com/x/a.git#${v}"}}}`, ["a"]);
+  moved("requirements/base.txt", (v) => `a==${v}\nb @ git+https://github.com/x/b@${v}\n`, ["a", "b"]);
+  moved("Pipfile.lock", (v) => `{"default":{"a":{"version":"==${v}"},"b":{"version":"==1"}}}`, ["a"]);
+  moved("setup.py", (v) => `setup(install_requires=["a>=${v}", 'b==1'])`, ["a"]); moved("setup.cfg", (v) => `[options]\ninstall_requires =\n  a==${v}\n  b==1\n`, ["a"]);
+  moved("environment.yml", (v) => `dependencies:\n  - conda-forge::a=${v}\n  - pip:\n    - b==${v}\n    - c==1\n`, ["a", "b"]);
+  moved("Cargo.toml", (v) => `[dependencies.a]\nversion = "${v}"\nfeatures = ["x"]\n\n[dependencies.b]\nversion = "1"\n`, ["version", "a"]);
+  moved("Cargo.lock", (v) => `[[package]]\nname = "a"\nversion = "1.0.0"\nsource = "git+https://github.com/x/a#${v}"\n`, ["a"]);
+  moved("Gemfile.lock", (v) => `GIT\n  remote: https://github.com/x/a\n  revision: ${v}\n  specs:\n    a (1.0)\n\n`, ["a"]);
+  moved("pom.xml", (v) => `<project><properties><a.version>${v}</a.version></properties><dependencies><dependency><groupId>g.a</groupId><artifactId>a</artifactId><version>\${a.version}</version></dependency><dependency><groupId>g.b</groupId><artifactId>b</artifactId><version>1</version></dependency></dependencies></project>`, ["g.a:a"]);
+  moved("app/build.gradle.kts", (v) => `val aVersion = "${v}"\ndependencies {\n  implementation("g.a:a:$aVersion")\n  implementation("g.b:b:1")\n}`, ["g.a:a"]);
+  moved("gradle/libs.versions.toml", (v) => `[versions]\na = "${v}"\n\n[libraries]\na = { module = "g.a:a", version.ref = "a" }\nb = "g.b:b:1"\nc = { group = "g.c", name = "c", version = "${v}" }\n`, ["g.a:a", "g.c:c"]);
+  moved("A.csproj", (v) => `<Project><ItemGroup><PackageReference Include="A" Version="${v}" /><PackageReference Include="B"><Version>${v}</Version></PackageReference><PackageReference Include="C" Version="1" /></ItemGroup></Project>`, ["A", "B"]);
+  moved("composer.lock", (v) => `{"packages":[{"name":"a/a","version":"${v}"},{"name":"b/b","version":"1"}]}`, ["a/a"]);
+  assert.deepEqual(["patches/a@1.0.0.patch", "patches/@a+b+1.0.0.patch", "patches/@a__b@1.0.0.patch", ".yarn/patches/a-npm-1.0.0-abc.patch"].map((p) => movedPackages(p, null, "x")[0]), ["a", "@a/b", "@a/b", "a"]); assert.ok(!isPackageList("fixes/a.patch"));
   assert.deepEqual(movedPackages("package.json", "{ broken", "{}"), []); assert.deepEqual(movedPackages("package.json", null, "{}"), []);
 });
 
@@ -30,4 +45,12 @@ test("only files that import the package, below the list, count", () => {
   assert.ok(uses("x.go", `import (\n\t"github.com/a/b/c"\n)`, "go.mod", "github.com/a/b")); assert.ok(!uses("x.go", `"github.com/a/bc"`, "go.mod", "github.com/a/b"));
   assert.ok(uses("x.rs", "use serde_json::Value;", "Cargo.lock", "serde-json")); assert.ok(!uses("x.rs", "crate::serde_json::x", "Cargo.lock", "serde-json"));
   assert.ok(uses("x.rb", `require "active_record/base"`, "Gemfile.lock", "active_record"));
+  assert.ok(uses("x.rb", "Faraday.get(1)", "Gemfile", "faraday")); assert.ok(uses("x.rb", "WillPaginate::X", "Gemfile", "will_paginate")); assert.ok(!uses("x.rb", "x = faraday", "Gemfile", "faraday"));
+  assert.ok(uses("x.py", "import yaml", "requirements/base.txt", "PyYAML"), "a package imported by another name, from a list in its own folder"); assert.ok(!uses("x.py", "import yaml2", "requirements.txt", "PyYAML"));
+  assert.ok(uses("x.tsx", `import x from "react"`, "package.json", "@types/react")); assert.ok(uses("x.ts", `import x from "@a/b"`, "package.json", "@types/a__b"));
+  const java = (from: string, name: string) => uses("app/src/A.java", `import ${from};`, "gradle/libs.versions.toml", name);
+  assert.ok(java("com.google.common.collect.Lists", "com.google.guava:guava")); assert.ok(java("org.junit.Test", "junit:junit")); assert.ok(java("lombok.Data", "org.projectlombok:lombok")); assert.ok(java("com.fasterxml.jackson.databind.ObjectMapper", "com.fasterxml.jackson.core:jackson-databind"));
+  assert.ok(!java("org.apache.kafka.X", "org.apache.commons:commons-lang3")); assert.ok(!java("java.util.List", "com.google.guava:guava"));
+  assert.ok(uses("x.cs", "using Newtonsoft.Json.Linq;", "Directory.Packages.props", "Newtonsoft.Json")); assert.ok(!uses("x.cs", "using System;", "A.csproj", "Newtonsoft.Json"));
+  assert.ok(uses("x.php", "use GuzzleHttp\\Client;", "composer.lock", "guzzlehttp/guzzle")); assert.ok(uses("x.php", "use Symfony\\Component\\HttpFoundation\\Request;", "composer.json", "symfony/http-foundation")); assert.ok(!uses("x.php", "use Symfony\\Component\\HttpFoundation\\Request;", "composer.json", "symfony/console"));
 });
