@@ -32,7 +32,8 @@ export function missing(tools: Tool[], go: Run = run): string[] {
   });
 }
 
+const ready = new Set<Tool>();
 export function need(tools: Tool[]) {
-  const todo = missing(tools);
+  const todo = missing([...new Set(tools)].filter((t) => !ready.has(t))); if (!todo.length) tools.forEach((t) => ready.add(t));
   if (todo.length) throw new Error(`a few things are needed first:\n${todo.map((t) => `  - ${t}`).join("\n")}`);
 }

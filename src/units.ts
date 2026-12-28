@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { blobs } from "./files.ts";
 import { git, latin1, literal, utf8 } from "./git.ts";
 
 export type Unit = {
@@ -12,7 +13,7 @@ export type Unit = {
   oldStart: number; oldCount: number; newStart: number; newCount: number;
 };
 type FileChange = { status: string; oldMode: string; newMode: string; oldSha: string; newSha: string; path: string; oldPath?: string };
-export type Change = { repo: string; base: string; head: string; files: FileChange[]; units: Unit[]; blob(sha: string): string };
+export type Change = { repo: string; base: string; head: string; files: FileChange[]; units: Unit[]; blob(sha: string): string; /** Saves a text as a blob, and gives back its id. */ store(text: string): string };
 
 /** Lines keep their terminator, so joining them gives back the exact bytes. */
 export const lines = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -21,7 +22,7 @@ export const lines = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 export const hunksIn = (diff: string) => [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@([^\n]*)\n((?:[-+\\][^\n]*\n?)*)/gm)];
 /** Added and removed lines in a piece of a diff. */
 export const changedLines = (text: string) => text.split("\n").filter((l) => /^[-+]/.test(l)).length;
-export const DIFF = ["-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv"];
+export const DIFF = ["-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
 
 const LINK = "120000", MODULE = "160000";
 /** What a file held before the PR. A submodule has no text of its own. */
@@ -29,13 +30,20 @@ export const before = (c: Change, f: FileChange) => (f.oldMode === MODULE ? null
 
 export function readChange(repo: string, base: string, head: string): Change {
   const files: FileChange[] = [];
-  const raw = git(repo, ["diff", "--raw", "-z", "--no-abbrev", "-M", base, head]).split("\0");
+  const raw = git(repo, ["diff", "--raw", "-z", "--no-abbrev", "--ignore-submodules=none", "-M", base, head]).split("\0");
   for (let i = 0; raw[i]; ) {
     const [oldMode, newMode, oldSha, newSha, status] = raw[i++].slice(1).split(" ");
     const oldPath = /^[RC]/.test(status) ? raw[i++] : undefined;
     files.push({ status: status[0], oldMode, newMode, oldSha, newSha, path: raw[i++], oldPath });
   }
   const cache = new Map<string, string>();
+  const stored = new Map<string, string>(), store = (text: string) => { if (!stored.has(text)) stored.set(text, git(repo, ["hash-object", "-w", "--stdin"], text).trim()); return stored.get(text)!; };
+  // Starting Git once for every file takes a minute when there are hundreds, so what they all need is read in one go.
+  try { for (const [id, text] of blobs(repo, files.flatMap((f) => [...(f.oldMode === MODULE ? [] : [f.oldSha]), ...(f.newMode === MODULE ? [] : [f.newSha])]).filter((x) => !/^0+$/.test(x)))) if (text !== null) cache.set(id, text); } catch { /* too big for one go, so it's read file by file */ }
+  /** Each file's part of the diff, in the same order as the list. A file that became a link, or the other way round, has two. */
+  let parts: string[] | undefined;
+  try { parts = git(repo, ["diff", ...DIFF, "-M", base, head]).split(/^diff --git /m).slice(1); } catch { /* the same */ }
+  if (parts?.length !== files.reduce((a, f) => a + (f.status === "T" ? 2 : 1), 0)) parts = undefined;
   const blob = (sha: string) => {
     if (/^0+$/.test(sha)) return "";
     if (!cache.has(sha)) cache.set(sha, git(repo, ["cat-file", "blob", sha]));
@@ -48,7 +56,7 @@ export function readChange(repo: string, base: string, head: string): Change {
     // A name that isn't valid text can't be passed to Git, so its contents are compared instead.
     const odd = !submodule && paths.some((p) => latin1(utf8(p)) !== p), id = (sha: string) => (/^0+$/.test(sha) ? git(repo, ["hash-object", "-w", "--stdin"], "").trim() : sha);
     const diff = (...more: string[]) => hunksIn(git(repo, ["diff", ...DIFF, ...more, ...(odd ? [id(f.oldSha), id(f.newSha)] : ["-M", base, head, "--", ...paths.map(literal)])]));
-    let hunks = diff();
+    let hunks = parts ? hunksIn(parts.splice(0, f.status === "T" ? 2 : 1).join("")) : diff();
     // A PR can add a .gitattributes that tells Git to treat code as binary, which would hide it here.
     if (!hunks.length && !submodule && f.oldSha !== f.newSha && ![f.oldSha, f.newSha].some((sha) => blob(sha).slice(0, 8000).includes("\0"))) hunks = diff("--text");
     const special = [LINK, MODULE].includes(f.newMode) || (/[MRT]/.test(f.status) && f.oldMode !== f.newMode);
@@ -65,7 +73,7 @@ export function readChange(repo: string, base: string, head: string): Change {
     if (editable) for (const h of hunks) push("edit", [h]);
     else push(({ A: "new", D: "deleted", R: "renamed" } as const)[f.status as "A"] ?? "file", hunks);
   }
-  return { repo, base, head, files, units, blob };
+  return { repo, base, head, files, units, blob, store };
 }
 
 /** Contents of an edited file with only the chosen edits applied. */
@@ -95,7 +103,7 @@ export function buildStep(c: Change, ids: Set<string>): Step {
     if (mine[0].kind === "edit") {
       const text = applyEdits(c, f, chosen);
       contents.set(f.path, text);
-      index.push(`${f.newMode} ${git(c.repo, ["hash-object", "-w", "--stdin"], text).trim()}\t${f.path}`);
+      index.push(`${f.newMode} ${text === c.blob(f.newSha) ? f.newSha : c.store(text)}\t${f.path}`);
     } else {
       contents.set(f.path, f.newMode === MODULE ? null : c.blob(f.newSha));
       index.push(`${f.newMode} ${f.newSha}\t${f.path}`);

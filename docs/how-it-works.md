@@ -28,11 +28,13 @@ Once you've approved pieces or asked for changes, the next report keeps the same
 
 - **Still approved**: the edits, the lines around them, the rest of those files, and any files they directly rely on are all unchanged. If Tranche can't follow what a file uses, because it doesn't read that language, it says so here.
 - **Check again**: the edits are the same, but one of those files changed.
-- **Changed**: shows only what differs from the version you last read, whether you approved it or asked for changes.
+- **Changed**: shows only what differs from the version you last read, whether you approved it or asked for changes. That includes edits the author took out again.
 - **Needs changes**: you asked for changes, and the piece is still the same.
 - **Not reviewed yet**
 
-Edits that only came from merging or rebasing onto the base branch are left out, and the report says how many lines and where. Ones that share a name with new lines nearby are shown too, in a block of their own marked as coming from the base branch. They don't count as lines to read. If they're right next to the PR's own edits, the piece is marked **Check again**.
+Edits that only came from merging or rebasing onto the base branch are left out, and the report says how many lines and where. Ones that share a name with new lines nearby are shown too, in a block of their own marked as coming from the base branch. They don't count as lines to read. If they're right next to the PR's own edits, the piece is marked **Check again**. If both sides changed the same place, the author had to choose what to keep, so everything the PR does there is shown again, with any lines you read that were dropped.
+
+A renamed file keeps its piece and is marked **Check again**.
 
 When a piece has new lines, Claude writes new advice for it. If that doesn't work, or on GitHub, the old advice stays and is marked as old, because it may describe something already fixed. To put new advice on GitHub, run Tranche on your computer again, then `tranche share`.
 
@@ -95,7 +97,7 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 | --- | --- |
 | `main..my-branch` | Uses a local branch instead of a GitHub PR |
 | `--repo ../my-repo --base main --head my-branch` | The same, from another folder |
-| `--check "npm test"` | Runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust. |
+| `--check "npm test"` | Runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust. If it fails, Tranche shows the end of its output and exits with an error. |
 | `--note "why"` | With `tranche changes`: what needs to change |
 | `--fix` | With `tranche changes`: have Claude make the fix right away |
 | `--run` | With `tranche fix`: have Claude make the fix, instead of printing a message |

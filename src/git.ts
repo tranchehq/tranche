@@ -23,16 +23,18 @@ export function withInput<T>(input: string | Buffer, start: (stdin: number) => T
   } finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* still open in the program on Windows */ } }
 }
 
+/** The user's own settings that would change what a diff lists. */
+const PLAIN = ["-c", "diff.orderFile=/dev/null", "-c", "diff.ignoreSubmodules=none", "-c", "diff.submodule=short"];
 /** Output is latin1 so file bytes survive a round trip unchanged. */
 export function git(repo: string, args: string[], input?: string, env: Record<string, string> = {}): string {
-  const run = (stdin: number | "ignore") => execFileSync(tool("git")[0], ["-C", repo, ...args], { env: { ...ENV, ...env }, maxBuffer: 1 << 29, stdio: [stdin, "pipe", "pipe"] }).toString("latin1");
+  const run = (stdin: number | "ignore") => execFileSync(tool("git")[0], ["-C", repo, ...PLAIN, ...args], { env: { ...ENV, ...env }, maxBuffer: 1 << 29, stdio: [stdin, "pipe", "pipe"] }).toString("latin1");
   return input === undefined ? run("ignore") : withInput(Buffer.from(input, "latin1"), run);
 }
 /**
  * Text from a PR that's safe to print. Escape codes can repaint a terminal, a lone carriage return can hide what's before it, and
- * direction marks can make code read differently from how it runs. They're shown as symbols instead.
+ * direction marks can make code read differently from how it runs. Characters with no width can hide in a name. They're shown as symbols instead.
  */
-export const visible = (s: string) => s.replace(/\r+(?=\n|$)/g, "").replace(/[\0-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => { const n = c.charCodeAt(0); return n < 32 ? String.fromCharCode(0x2400 + n) : `<U+${n.toString(16).toUpperCase().padStart(4, "0")}>`; });
+export const visible = (s: string) => s.replace(/\r+(?=\n|$)/g, "").replace(/[\0-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]|(?<=\w)[\u200c\u200d]|[\u200c\u200d](?=\w)/gu, (c) => { const n = c.codePointAt(0)!; return n < 32 ? String.fromCharCode(0x2400 + n) : `<U+${n.toString(16).toUpperCase().padStart(4, "0")}>`; });
 /** A file name as code in Markdown. One with a backtick in it needs a longer fence, or part of the name would be lost. */
 export const codeName = (path: string) => {
   const s = utf8(path).replace(/[\r\n]+/g, " "), most = Math.max(0, ...(s.match(/`+/g) ?? []).map((x) => x.length)), pad = most ? " " : "";

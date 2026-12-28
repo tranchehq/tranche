@@ -10,7 +10,8 @@ const overridden = (o: unknown): Pair[] => Object.entries(o ?? {}).map(([k, v]) 
 const inQuotes = (t: string) => [...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*(\(?\s*[=<>~!][^"']*)["']/g), ...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*@\s*([^"'\s]+:\/\/[^"']*)["']/g)];
 const byLine = (t: string) => [...pairs(t, /^\s*([\w.-]+)(?:\[.*?\])?\s*([=<>~!][^#;\n\\]*)/gm), ...pairs(t, /^\s*([\w.-]+)(?:\[.*?\])?\s*@\s*(\S+)/gm)];
 const inTables = (t: string) => pairs(t, /^\[(?:.*\.)?(?:dev-|build-)?dependencies\.["']?([\w-]+)["']?\]\s*\n((?:(?!\[).*\n?)*)/gm);
-const locked = (t: string) => pairs(t, /^name = "([^"]+)"\n(version = "[^"]+"(?:\nsource = [^\n]*(?:git|url)[^\n]*)?)/gm);
+/** Packages of the project itself are in there too. Their version says nothing that their code doesn't. */
+const locked = (t: string) => pairs(t.replace(/^\[\[package\]\]\n(?:(?!\[\[).*\n?)*/gm, (p) => (/^source = \{ (editable|virtual|directory) = /m.test(p) ? "" : p)), /^name = "([^"]+)"\n(version = "[^"]+"(?:\nsource = [^\n]*(?:git|url)[^\n]*)?)/gm);
 
 /** Files that say which version of each package a project uses, with a way to read one. */
 const LISTS: [RegExp, Kind, (text: string) => Pair[]][] = [
@@ -34,7 +35,7 @@ const LISTS: [RegExp, Kind, (text: string) => Pair[]][] = [
   [/^(environment|conda)[^/]*\.ya?ml$/, "py", (t) => pairs(t, /^\s*-\s*["']?(?:[\w-]+::)?([\w.-]+)(?:\[.*?\])?\s*([=<>~!@][^#"'\n]*)/gm)],
   [/^go\.mod$/, "go", (t) => pairs(t, /^\s*(?:require\s+|replace\s+)?([\w.-]+\.[\w-]+\/[^\s]+|[\w.-]+\.[a-z]+)\s+((?:v\S+\s+)?=> .*|v\S+)/gm)],
   [/^Cargo\.toml$/, "rs", (t) => [...pairs(t, /^([\w-]+)\s*=\s*(["{].*)$/gm), ...inTables(t)]],
-  [/^Cargo\.lock$/, "rs", locked],
+  [/^Cargo\.lock$/, "rs", (t) => locked(t.replace(/^\[\[package\]\]\n(?:(?!\[\[).*\n?)*/gm, (p) => (/^source = /m.test(p) ? p : "")))],
   [/^(Gemfile|[^/]+\.gemspec)$/, "rb", (t) => pairs(t, /^\s*(?:gem|\w+\.add_(?:runtime_|development_)?dependency)[\s(]+["']([^"']+)["']\s*,?(.*)$/gm)],
   [/^Gemfile\.lock$/, "rb", (t) => [...pairs(t, /^ {4}([^\s(]+) \(([^)]+)\)/gm), ...[...t.matchAll(/^GIT\n(?: +.*\n)*? +revision: (\S+)\n((?: +.*\n)*)/gm)].flatMap((m) => pairs(m[2], /^ {4}([^\s(]+)/gm).map(([n]): Pair => [n, m[1]]))]],
   [/^pom\.xml$/, "java", (t) => {

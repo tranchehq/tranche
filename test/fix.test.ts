@@ -39,6 +39,8 @@ test("the copy has no Git folder and no working links, and links survive the fix
   let saw = {}; const r = await runFix(c.repo, head, "p", "m\n", async (_, d) => { saw = { git: existsSync(join(d, ".git")), link: lstatSync(join(d, "link")).isSymbolicLink() }; writeFileSync(join(d, "a.txt"), "c\n"); return ""; });
   assert.deepEqual(saw, { git: false, link: false }); assert.equal(git(c.repo, ["diff", "--name-only", head, r.commit!]).trim(), "a.txt"); assert.match(git(c.repo, ["ls-tree", r.commit!, "link"]), /^120000/);
   await assert.rejects(runFix(c.repo, head, "p", "m\n", async (_, d) => { mkdirSync(join(d, "sub")); git(join(d, "sub"), ["init", "-q"]); git(join(d, "sub"), ["commit", "-qm", "x", "--allow-empty"]); return ""; }), /repository inside/);
+  await assert.rejects(runFix(c.repo, head, "p", "m\n", async (_, d) => { mkdirSync(join(d, "sub")); git(join(d, "sub"), ["init", "-q"]); return ""; }), /couldn't be saved, so it was dropped/);
+  const made = await runFix(c.repo, head, "p", "m\n", async (_, d) => { writeFileSync(join(d, ".gitignore"), "*.log\n"); writeFileSync(join(d, "new.log"), "x\n"); return ""; }); assert.match(git(c.repo, ["ls-tree", "--name-only", made.commit!]), /new\.log/, "a new file counts even if .gitignore would skip it");
 });
 
 test("the message says what's wrong and where, without any code", () => {

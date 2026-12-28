@@ -12,7 +12,7 @@ import { cantFollow, finder, implied, tooMany, unfollowed } from "./relies.ts";
 import { changedLines, DIFF, hunksIn, lines, type Change, type Unit } from "./units.ts";
 
 /** One edit as a reviewer saw it. `print` changes if the edit or the code right around it changes. */
-type Edit = { print: string; path: string; at: number; blob: string; /** How many edits the file had. */ of: number };
+type Edit = { print: string; path: string; at: number; blob: string; /** How many edits the file had. */ of: number; /** What the file was called in that version, if it was renamed since. */ was?: string };
 /** One edit somebody read, and what they decided. */
 type Mark = Edit & {
   head: string; by: string; when: string; piece: string;
@@ -38,16 +38,19 @@ export function save(file: string, r: Review) { mkdirSync(dirname(file), { recur
 /** Fingerprints ignore line numbers, so they survive rebases and edits elsewhere in the file. */
 export function edits(c: Change): Map<string, Edit> {
   const out = new Map<string, Edit>(), count = new Map<string, number>(), near = 3;
-  for (const f of c.files) for (const [u, us] of c.units.filter((u) => u.path === f.path).map((u, _, us) => [u, us] as const)) {
-    const parts: unknown[] = [u.path, u.kind];
-    if (u.kind === "edit") {
-      const from = lines(c.blob(f.oldSha)), to = lines(c.blob(f.newSha));
-      const a = u.oldCount ? u.oldStart - 1 : u.oldStart, b = u.newCount ? u.newStart - 1 : u.newStart, end = b + u.newCount;
-      parts.push(u.context, f.newMode, from.slice(a, a + u.oldCount), to.slice(b, end), to.slice(Math.max(0, b - near), b), to.slice(end, end + near));
-    } else parts.push(f.oldPath, f.status, f.oldMode, f.newMode, f.oldSha, f.newSha);
-    const hash = createHash("sha256").update(JSON.stringify(parts)).digest("hex"), n = (count.get(hash) ?? 0) + 1;
-    count.set(hash, n);
-    out.set(u.id, { print: n > 1 ? `${hash}#${n}` : hash, path: u.path, at: u.newStart, blob: f.newSha, of: us.length });
+  const byPath = new Map<string, Unit[]>(); for (const u of c.units) { const us = byPath.get(u.path); if (us) us.push(u); else byPath.set(u.path, [u]); }
+  for (const f of c.files) {
+    const us = byPath.get(f.path) ?? [], text = us[0]?.kind === "edit", from = text ? lines(c.blob(f.oldSha)) : [], to = text ? lines(c.blob(f.newSha)) : [];
+    for (const u of us) {
+      const parts: unknown[] = [u.path, u.kind];
+      if (u.kind === "edit") {
+        const a = u.oldCount ? u.oldStart - 1 : u.oldStart, b = u.newCount ? u.newStart - 1 : u.newStart, end = b + u.newCount;
+        parts.push(u.context, f.newMode, from.slice(a, a + u.oldCount), to.slice(b, end), to.slice(Math.max(0, b - near), b), to.slice(end, end + near));
+      } else parts.push(f.oldPath, f.status, f.oldMode, f.newMode, f.oldSha, f.newSha);
+      const hash = createHash("sha256").update(JSON.stringify(parts)).digest("hex"), n = (count.get(hash) ?? 0) + 1;
+      count.set(hash, n);
+      out.set(u.id, { print: n > 1 ? `${hash}#${n}` : hash, path: u.path, at: u.newStart, blob: f.newSha, of: us.length });
+    }
   }
   return out;
 }
@@ -74,8 +77,9 @@ export function approve(r: Review, numbers: number[], by: string, when: string, 
   }));
   const mine = new Set(fresh.map((e) => e.print)), kept = r.approvals.filter((a) => !mine.has(a.print)), read = new Set([...kept.map((a) => a.print), ...mine]);
   const whole = new Set([...new Set(fresh.map((e) => e.path))].filter((path) => all.every((e) => e.path !== path || read.has(e.print))));
-  // Once this whole version of a file has been read, marks on edits it no longer has are history.
-  return { ...r, approvals: [...kept.filter((a) => !whole.has(a.path) || now.has(a.print)), ...fresh.map((e) => (whole.has(e.path) ? { ...e, whole: true } : e))] };
+  // Once this whole version of a file has been read, marks on edits it no longer has are history. So are those of a piece that was read again without them.
+  const titles = new Set(numbers.map((n) => r.pieces[n - 1].title)), past = (a: Mark) => !now.has(a.print) && (whole.has(a.path) || (titles.has(a.piece) && all.every((e) => e.path !== a.path || read.has(e.print))));
+  return { ...r, approvals: [...kept.filter((a) => !past(a)), ...fresh.map((e) => (whole.has(e.path) ? { ...e, whole: true } : e))] };
 }
 
 /** Takes back every decision about some pieces, so they count as not reviewed. `found` is the pieces that had one. */
@@ -92,6 +96,21 @@ export const UNRATED = "Nobody has described or rated these files yet, so read t
 export const unadvised = (p: Piece, es: Map<string, Edit>) => outdated(p, es) || p.reason.includes(UNRATED);
 /** Marks advice as being about the edits a piece has now. */
 export const advised = (p: Piece, es: Map<string, Edit>, risk: string, reason: string): Piece => ({ ...p, risk, reason, about: version(p, es) });
+
+/** Files renamed since they were read keep their pieces, and what was decided about them. */
+export function followNames(c: Change, r: Review): Review {
+  const has = new Set(c.files.map((f) => f.path)), known = new Set([...r.pieces.flatMap((p) => p.edits), ...r.approvals].map((e) => e.path)), to = new Map<string, string>();
+  const lost = [...known].filter((p) => !has.has(p)), added = [...has].filter((p) => !known.has(p));
+  if (!lost.length || !added.length || lost.length + added.length > 1000) return r;
+  for (const head of new Set([r.head, ...r.approvals.map((a) => a.head)])) {
+    try {
+      const raw = git(c.repo, ["diff", "--raw", "-z", "-M", "--diff-filter=R", head, c.head, "--", ...[...lost, ...added].map(literal)]).split("\0");
+      for (let i = 0; raw[i]; i += 3) if (!to.has(raw[i + 1]) && lost.includes(raw[i + 1]) && added.includes(raw[i + 2])) to.set(raw[i + 1], raw[i + 2]);
+    } catch { /* that version is gone */ }
+  }
+  const move = <T extends Edit>(e: T): T => (to.has(e.path) ? { ...e, path: to.get(e.path)!, was: e.was ?? e.path } : e);
+  return to.size ? { ...r, pieces: r.pieces.map((p) => ({ ...p, edits: p.edits.map(move) })), approvals: r.approvals.map(move) } : r;
+}
 
 /** Puts a new version of the PR into the pieces already under review, so they don't shift between pushes. */
 export function regroup(c: Change, r: Review): Piece[] {
@@ -130,6 +149,7 @@ export const modeText = (old: string, now: string) => {
   return `(its mode changed from ${old} to ${now}${word[now] ? `, so now ${word[now]}` : ""})`;
 };
 
+type Taken = { path: string; at: number; text: string; lines: number };
 type Left = { path: string; lines: number; at: number[] };
 export type Status = {
   /** "waiting" means somebody asked for changes and the piece is still as they saw it. */
@@ -152,6 +172,10 @@ export type Status = {
   many?: number;
   /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
   fresh: { unit: Unit; at: number; text: string; lines: number; /** Carries straight on from the one before it. */ on?: boolean; /** Only the kind of file changed, like its permission to run. */ mode?: boolean; /** Compared with what was read, and the author changed nothing. */ same?: boolean }[];
+  /** What was read and is no longer in the PR, where no unread edit shows that. */
+  taken?: Taken[];
+  /** Files where the author settled a merge conflict, so what the PR does there is shown in full. */
+  clash?: string[];
   /** The version it was last read in. */
   from?: string;
 };
@@ -159,14 +183,28 @@ export type Status = {
 /** Words that say nothing about whether two edits belong together. */
 const COMMON = new Set("const let var function return import from export default class new this self def for while else elif not and None null undefined true false True False async await type interface static public private protected void int string bool func pub mut use impl struct fn end begin try catch except raise throw with pass list dict set tuple str bytes float bool object number string boolean any unknown never Any Array Promise Optional Union List Dict Set Map Record Vec Option Result Some String Error error len print println console log args kwargs cls err nil".split(" "));
 
-/** Merges two sets of edits to one file the way Git does. Null if they touch the same place. */
-function mergeText(ours: string, base: string, theirs: string): string | null {
-  if (ours === base || ours === theirs) return theirs;
+/** One file with two sets of edits. `clash` is the lines where both changed the same place, which hold what `ours` has. */
+type Merged = { text: string; clash: [from: number, to: number][] };
+const BAR = 60;
+/** Merges two sets of edits to one file the way Git does. */
+function mergeText(ours: string, base: string, theirs: string): Merged {
+  if (ours === base || ours === theirs) return { text: theirs, clash: [] };
+  if (base === theirs) return { text: ours, clash: [] };
   const dir = mkdtempSync(join(tmpdir(), "tranche-merge-"));
   try {
     const at = [ours, base, theirs].map((s, i) => { const f = join(dir, `${i}`); writeFileSync(f, Buffer.from(s, "latin1")); return f; });
-    return git(dir, ["merge-file", "-p", "-q", ...at]);
-  } catch { return null; } finally { rmSync(dir, { recursive: true, force: true }); }
+    let marked: string;
+    // It ends with the number of conflicts, up to 127. Anything above is an error.
+    try { return { text: git(dir, ["merge-file", "-p", "-q", ...at]), clash: [] }; } catch (e) { if (!((e as { status?: number }).status! < 128)) throw e; }
+    try { marked = git(dir, ["merge-file", "-p", "-q", `--marker-size=${BAR}`, ...at]); } catch (e) { marked = (e as { stdout: Buffer }).stdout.toString("latin1"); }
+    const text = git(dir, ["merge-file", "-p", "-q", "--ours", ...at]), clash: Merged["clash"] = [], sign = (l: string, c: string) => l.startsWith(c.repeat(BAR)) && l[BAR] !== c;
+    let n = 0, from = -1, theirSide = false;
+    for (const l of lines(marked)) {
+      if (from < 0 && sign(l, "<")) from = n; else if (from >= 0 && !theirSide && sign(l, "=")) { clash.push([from, n]); theirSide = true; } else if (theirSide && sign(l, ">")) { from = -1; theirSide = false; } else if (!theirSide) n++;
+    }
+    const all = lines(text).length;
+    return { text, clash: n === all && clash.length ? clash : [[0, all]] };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** Paths whose contents differ between two versions of the repository, or null if the old one is gone. */
@@ -175,28 +213,24 @@ function changedPaths(c: Change, old: string): string[] | null {
   try { return git(c.repo, ["diff", "--name-only", "--no-renames", "-z", old, c.head]).split("\0").filter(Boolean); } catch { return null; }
 }
 
-export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; gone: string[] } {
+export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; /** Files with approved edits that are no longer in the PR. */ gone: string[]; /** Pieces that were sent back and are no longer in the PR. */ dropped: { piece: string; paths: string[] }[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
   const follow = linker(c.repo, c.head), code = (ps: Iterable<string>) => [...ps].map(codeName).join(", ");
-  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Map<string, Left>(), besides = new Map<string, { h: Hunk; id: string }[]>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
+  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Map<string, Left>(), besides = new Map<string, { h: Hunk; id: string }[]>(), afresh = new Set<string>(), clashed = new Set<string>(), takenBy = new Map<string, (Taken & { id: string })[]>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
   /** The newest mark on a version of a file that was read completely, if there is one. */
   const lastRead = (path: string): Mark | undefined => {
     const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1);
     return last && (last.whole || seen.filter((a) => a.head === last.head).length === last.of) ? last : undefined;
   };
-  const save = (text: string) => git(c.repo, ["hash-object", "-w", "--stdin"], text).trim(), hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, "--text", from, to]));
+  const save = c.store, hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, "--text", from, to]));
   const isBinary = (text: string) => text.slice(0, 8000).includes("\0");
   /** What the base branch had in a file when it was last read, and what it has now. Undefined if that can't be told, and null for no such file. */
-  const bases = (path: string, { head, base }: Mark): { was: string | null; now: string | null } | undefined => {
-    const before = c.files.find((f) => f.path === path)?.oldPath, get = (rev: string) => text(rev, path) ?? (before ? text(rev, before) : null);
+  const bases = (path: string, { head, base, was: old }: Mark): { was: string | null; now: string | null } | undefined => {
+    const before = c.files.find((f) => f.path === path)?.oldPath, get = (rev: string) => text(rev, path) ?? (old ? text(rev, old) : null) ?? (before ? text(rev, before) : null);
     try { return { was: get(base ?? git(c.repo, ["merge-base", head, c.base]).trim()), now: get(c.base) }; } catch { return undefined; }
   };
-  /** The version that was read, with everything the base branch did since merged in. Null if they changed the same place, or if it can't be told. */
-  const merged = (read: string, b: ReturnType<typeof bases>): string | null => {
-    if (!b) return null;
-    if (b.was === b.now) return read;
-    return b.was === null || b.now === null ? null : mergeText(read, b.was, b.now);
-  };
+  /** The version that was read, with everything the base branch did since merged in. Null if that can't be told. */
+  const merged = (read: string, b: ReturnType<typeof bases>): Merged | null => (!b ? null : b.was === b.now ? { text: read, clash: [] } : mergeText(read, b.was ?? "", b.now ?? ""));
   /** What differs from the last version of a file that was read completely, shared out among its unread edits. Null if there was none. */
   const compare = (path: string): Map<string, Hunk[]> | null => {
     const last = lastRead(path), open = c.units.filter((u) => u.path === path && isOpen(u));
@@ -207,35 +241,39 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       const from = (h: RegExpExecArray) => +h[3], size = (h: RegExpExecArray) => +(h[4] ?? 1), whole = (u: Unit) => hunk(latin1(u.text), u.newStart, u.newCount);
       const gap = (u: Unit, first: number, count: number) => Math.max(0, u.newStart - (first + Math.max(0, count - 1)), first - (u.newStart + Math.max(0, u.newCount - 1)));
       const nearest = (first: number, count: number) => open.reduce((a, u) => (gap(u, first, count) < gap(a, first, count) ? u : a)).id;
-      const base = bases(path, last), want = merged(seen, base);
-      if (want !== null) {
-        // Anything that isn't what a plain merge gives is the author's doing. That includes putting back a line the base branch had changed.
-        const mid = want === seen ? last.blob : save(want), theirs = hunksOf(mid, id);
-        for (const h of theirs) parts.get(nearest(from(h), size(h)))!.push(hunk(h[0], from(h), size(h)));
-        for (const h of want === seen ? [] : hunksOf(last.blob, mid)) {
-          const top = from(h), end = top + Math.max(1, size(h)), at = (o: RegExpExecArray) => ({ top: +o[1], end: +o[1] + Math.max(1, +(o[2] ?? 1)) });
-          // Where the author changed it again, the lines above already show both.
-          if (theirs.some((o) => at(o).top < end && top < at(o).end)) continue;
-          const first = top + theirs.reduce((a, o) => (at(o).top < top ? a + size(o) - +(o[2] ?? 1) : a), 0);
-          hidden.push({ h: hunk(h[0], first, size(h)), id: nearest(first, size(h)) });
-        }
-      } else {
-        const left = base ? hunksOf(save(base.was ?? ""), save(base.now ?? "")).map((h) => h[6]) : [];
-        for (const h of hunksOf(last.blob, id)) {
-          // Leave out the base's edits that match exactly and touch none of the PR's lines.
-          let same = left.indexOf(h[6]);
-          if (same >= 0 && !c.units.some((u) => u.path === path && gap(u, from(h), size(h)) === 0)) left.splice(same, 1); else same = -1;
-          const part = { h: hunk(h[0], from(h), size(h)), id: nearest(from(h), size(h)) };
-          if (same >= 0) hidden.push(part); else parts.get(part.id)!.push(part.h);
-        }
-        // Both sides changed the same place, and the author chose what stays. Show an edit in full if it isn't one that was read, or if it
-        // takes out lines that the reader never saw.
-        const known = new Set([...lines(seen), ...lines(base?.was ?? "")]), read = new Set(base ? hunksOf(save(base.was ?? ""), last.blob).map((h) => h[6]) : []);
-        for (const u of open) {
-          const mine = parts.get(u.id)!, body = latin1(u.text), unseen = !!base && lines(body).some((l) => l[0] === "-" && !known.has(l.slice(1)));
-          if (["edit", "new"].includes(u.kind) && (unseen || (!mine.length && !read.has(body)))) parts.set(u.id, [whole(u), ...mine.filter((h) => gap(u, h.first + (h.count ? 1 : 0), h.count) > 0)].sort((a, b) => a.first - b.first));
+      const base = bases(path, last), { text: want, clash } = merged(seen, base) ?? { text: seen, clash: [] };
+      // Anything that isn't what a plain merge gives is the author's doing. That includes putting back a line the base branch had changed.
+      const mid = want === seen ? last.blob : save(want), theirs = hunksOf(mid, id);
+      /** Where a hunk is, counted from 0, before and after. One that only adds or removes is a point on the other side. */
+      const span = (start: string, count = "1"): [number, number] => (+count ? [+start - 1, +start - 1 + +count] : [+start, +start]), old = (h: RegExpExecArray) => span(h[1], h[2]), now_ = (h: RegExpExecArray) => span(h[3], h[4]);
+      const meet = (a: [number, number], b: [number, number]) => a[0] <= b[1] && b[0] <= a[1], spot = (u: Unit): [number, number] => (u.newCount ? [u.newStart - 1, u.newStart - 1 + u.newCount] : [u.newStart, u.newStart]);
+      // Both sides changed the same place, and the author chose what stays. Neither side alone tells what's new there, so show all the PR does there now.
+      const zones = clash.map((z): [number, number] => {
+        const hit = theirs.filter((h) => meet(old(h), z)), move = (hs: typeof theirs) => hs.reduce((a, h) => a + +(h[4] ?? 1) - +(h[2] ?? 1), 0), before = move(theirs.filter((h) => old(h)[1] < z[0]));
+        return [Math.min(z[0] + before, ...hit.map((h) => now_(h)[0])), Math.max(z[1] + before + move(hit), ...hit.map((h) => now_(h)[1]))];
+      });
+      const full = open.filter((u) => zones.some((z) => meet(z, spot(u)))), covered = (h: RegExpExecArray) => clash.some((z) => meet(old(h), z)) || full.some((u) => meet(now_(h), spot(u)));
+      if (clash.length) clashed.add(path);
+      for (const u of full) parts.get(u.id)!.push(whole(u));
+      for (const h of theirs) if (!covered(h)) parts.get(nearest(from(h), size(h)))!.push(hunk(h[0], from(h), size(h)));
+      for (const hs of parts.values()) hs.sort((a, b) => a.first - b.first);
+      if (clash.length) {
+        // What was read there and is gone wouldn't show up in that.
+        const had = new Set(hunksOf(save(base?.was ?? ""), last.blob).flatMap((h) => lines(h[6]))), shows = new Set(full.flatMap((u) => lines(latin1(u.text))));
+        for (const h of theirs.filter(covered)) {
+          const body = lines(h[6]).filter((l) => /\w/.test(l.slice(1)) && had.has((l[0] === "-" ? "+" : "-") + l.slice(1)) && !shows.has("+" + l.slice(1)));
+          if (body.length) takenBy.set(path, [...(takenBy.get(path) ?? []), { path, at: Math.max(1, from(h)), text: utf8(body.join("")), lines: body.length, id: nearest(from(h), size(h)) }]);
         }
       }
+      for (const h of want === seen ? [] : hunksOf(last.blob, mid)) {
+        const top = from(h), end = top + Math.max(1, size(h)), at = (o: RegExpExecArray) => ({ top: +o[1], end: +o[1] + Math.max(1, +(o[2] ?? 1)) });
+        // Where the author changed it again, the lines above already show both.
+        if (theirs.some((o) => at(o).top < end && top < at(o).end)) continue;
+        const first = top + theirs.reduce((a, o) => (at(o).top < top ? a + size(o) - +(o[2] ?? 1) : a), 0);
+        hidden.push({ h: hunk(h[0], first, size(h)), id: nearest(first, size(h)) });
+      }
+      // The text of a renamed file has all its edits in one, so it can't be shown in parts.
+      if (full.some((u) => !["edit", "new"].includes(u.kind))) return null;
       // Half an edit reads like a mistake. Show the base's lines too, marked as such, where they share a name with new lines in the same function.
       const news = [...parts.values()].flat(), big = news.reduce((a, h) => a + changedLines(h.body), 0) > open.reduce((a, u) => a + u.added + u.removed, 0), names = (h: Hunk) => new Set(h.body.split("\n").filter((l) => /^[-+]/.test(l)).flatMap((l) => l.match(/[A-Za-z_$][\w$]{2,}/g) ?? []).filter((w) => !COMMON.has(w)));
       const where = (h: Hunk) => h.head.replace(/^@@.*?@@/, "").trim(), out: Left = { path, lines: 0, at: [] }, beside: { h: Hunk; id: string }[] = [];
@@ -253,7 +291,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
   /** Says how a file's mode changed since it was last read, if it did. */
   const modeMove = (path: string): string => {
     const last = approvals.findLast((a) => a.path === path), now = c.files.find((f) => f.path === path)?.newMode; if (!last || !now) return "";
-    let old = ""; try { old = git(c.repo, ["ls-tree", "-z", last.head, "--", literal(path)]).slice(0, 6); } catch { /* that version is gone */ }
+    let old = ""; try { old = git(c.repo, ["ls-tree", "-z", last.head, "--", literal(last.was ?? path)]).slice(0, 6); } catch { /* that version is gone */ }
     return /^\d{6}$/.test(old) && old !== now ? modeText(old, now) : "";
   };
   /** The unread edits of one piece, as they're shown. */
@@ -276,19 +314,40 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     if (!versions.has(head)) { const v = versionOf(c.repo, head, read); versions.set(head, { ...v, relies: finder(v) }); }
     return versions.get(head)!;
   }, text = (head: string, path: string) => at(head).text(path);
+  const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));
+  // Edits the author took out of a file that has no unread ones left. Nothing else would show that.
+  const removed = new Map<string, Taken[]>();
+  for (const path of new Set(approvals.map((a) => a.path))) {
+    if (open.has(path)) continue;
+    const mates = approvals.filter((a) => a.path === path), away = mates.filter((a) => !now.has(a.print) && a.head === mates.findLast((m) => m.piece === a.piece)!.head); if (!away.length) continue;
+    const give = (at: number, t: Omit<Taken, "path">) => { const a = away.reduce((x, y) => (Math.abs(y.at - at) < Math.abs(x.at - at) ? y : x)); removed.set(a.piece, [...(removed.get(a.piece) ?? []), { path, ...t }]); };
+    const last = lastRead(path), here = c.files.some((f) => f.path === path);
+    try {
+      const read = last && c.blob(last.blob), want = last && merged(read!, bases(path, last)), src = text(c.head, path) ?? "";
+      if (want && want.text === src) continue; // The base branch has the same edits now.
+      if (!here) { for (const piece of new Set(away.map((a) => a.piece))) removed.set(piece, [...(removed.get(piece) ?? []), { path, at: 1, text: "(the PR doesn't change this file any more)", lines: 0 }]); continue; }
+      if (!want || isBinary(src) || isBinary(want.text)) throw 0;
+      for (const h of hunksOf(save(want.text), save(src))) { const x = hunk(h[0], +h[3], +(h[4] ?? 1)); give(+h[1], { at: Math.max(1, +h[3]), text: utf8(around([x], lines(src))[0].text), lines: changedLines(x.body) }); }
+    } catch { give(away[0].at, { at: Math.max(1, away[0].at), text: "(an edit that was read here isn't in the PR any more)", lines: 0 }); }
+  }
   const out = pieces.map((p): Status => {
     const us = c.units.filter((u) => p.units.includes(u.id)), got = us.map((u) => ok.get(es.get(u.id)!.print)).filter((a) => a !== undefined);
     const by = [...new Set(got.map((a) => `${a.by} on ${a.when.slice(0, 10)} (version ${a.head.slice(0, 7)})`))];
-    const read = approvals.filter((a) => a.piece === p.title && us.some((u) => u.path === a.path));
+    const left = removed.get(p.title) ?? [], read = approvals.filter((a) => a.piece === p.title && (us.some((u) => u.path === a.path) || left.some((t) => t.path === a.path)));
     if (!got.length && !read.length) return { state: "unreviewed", notes: [], fresh: [] };
     const asks = (got.some((a) => a.asks !== undefined) ? got : read.filter((a) => a.when === read.at(-1)!.when)).filter((a) => a.asks !== undefined);
     const asked = asks.length ? { asked: { by: [...new Set(asks.map((a) => a.by))].join(", "), said: [...new Set(asks.map((a) => a.asks!))].filter(Boolean) } } : {};
+    const from = () => (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head;
     if (got.length < us.length) {
       const unread = fresh(us.filter(isOpen)), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].flatMap((x) => fromBase.get(x) ?? []);
       const ids = new Set(us.map((u) => u.id)), beside = [...paths].flatMap((path) => (besides.get(path) ?? []).filter((x) => ids.has(x.id)).map(({ h }) => ({ path, at: Math.max(1, h.first + (h.count ? 1 : 0)), text: utf8(around([h], lines(c.blob(c.files.find((f) => f.path === path)!.newSha)))[0].text), lines: changedLines(h.body) })));
-      if (unread.some((f) => !f.same && (f.lines || f.unit.kind !== "edit"))) return { state: "changed", notes: by, fresh: unread, ...(base.length ? { base } : {}), ...(beside.length ? { beside } : {}), afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
+      const taken = [...left, ...[...paths].flatMap((x) => takenBy.get(x) ?? []).filter((x) => ids.has(x.id)).map(({ id: _, ...x }) => x)], clash = [...paths].filter((x) => clashed.has(x));
+      if (taken.length || unread.some((f) => !f.same && (f.lines || f.unit.kind !== "edit"))) return { state: "changed", notes: by, fresh: unread, ...(base.length ? { base } : {}), ...(beside.length ? { beside } : {}), afresh: [...paths].filter((x) => afresh.has(x)), ...(taken.length ? { taken } : {}), ...(clash.length ? { clash } : {}), from: from(), ...asked };
+      const old = new Map(read.flatMap((a) => (a.was ? [[a.path, a.was]] : []))), renamed = [...paths].filter((x) => old.has(x));
+      if (renamed.length === paths.size) return { state: asks.length ? "waiting" : "recheck", notes: [renamed.map((x) => `${code([old.get(x)!])} is called ${code([x])} now`).join(" and ")], fresh: [], because: [...paths], ...asked };
       return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base.length ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
     }
+    if (left.length) return { state: "changed", notes: by, fresh: [], taken: left, from: from(), ...asked };
     // The edits are identical. Now see whether code they rely on moved underneath them.
     const mine = new Set(us.map((u) => u.path)), moved = new Set<string>();
     const heads = [...new Set(got.map((a) => a.head))];
@@ -301,7 +360,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     // An edit can be moved to another place that looks the same, such as a second copy of a function.
     const shifted = [...mine].filter((path) => {
       const last = lastRead(path), units = c.units.filter((u) => u.path === path); if (!moved.has(path) || !last || units.some(isOpen) || last.of !== units.length || units[0].kind !== "edit") return false;
-      const want = merged(c.blob(last.blob), bases(path, last)); return want !== null && want !== c.blob(es.get(units[0].id)!.blob);
+      const want = merged(c.blob(last.blob), bases(path, last)); return !!want && !want.clash.length && want.text !== c.blob(es.get(units[0].id)!.blob);
     });
     const own = [...mine].filter((x) => moved.has(x) && !shifted.includes(x)), others = [...moved].filter((x) => !mine.has(x)), used = new Set<string>();
     const links = follow(mine, others); for (const x of links.used.keys()) used.add(x);
@@ -329,19 +388,19 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     return notes.length ? { state: "recheck", notes, fresh: [], because } : { state: "approved", ...(others.length && blind.length ? { blind } : {}), ...([...mine].some((p) => tooMany(p, others)) ? { many: others.length } : {}), notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
   });
   for (const s of out) if (s.because?.length) s.see = out.flatMap((o, i) => (o !== s && o.fresh.some((f) => s.because!.includes(f.unit.path)) ? [i + 1] : []));
-  const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));
   /** Whether an edit was taken out where nothing shows it: its file has other unread edits, and wasn't read completely. */
   const lost = (a: Mark) => {
     if (diffs.get(a.path) || afresh.has(a.path)) return false;
     const mates = approvals.filter((m) => m.path === a.path && m.piece === a.piece), last = mates.at(-1)!.head, i = pieces.findIndex((p) => p.title === a.piece);
     return a.head === last && mates.filter((m) => m.head === last && !now.has(m.print)).length > c.units.filter((u) => u.path === a.path && isOpen(u) && !!pieces[i]?.units.includes(u.id)).length;
   };
-  return { pieces: out, gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && (!open.has(a.path) || lost(a))).map((a) => a.path))] };
+  const titles = new Set(pieces.map((p) => p.title)), sent = approvals.filter((a) => a.asks !== undefined && !now.has(a.print) && !open.has(a.path) && !titles.has(a.piece));
+  return { pieces: out, dropped: [...new Set(sent.map((a) => a.piece))].map((piece) => ({ piece, paths: [...new Set(sent.filter((a) => a.piece === piece).map((a) => a.path))] })), gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && (!open.has(a.path) || lost(a))).map((a) => a.path))] };
 }
 
 const count = (n: number) => `${n} line${n === 1 ? "" : "s"}`;
 /** How many new lines a piece has for someone who has read the earlier version. */
-export const unread = (s: Status) => s.fresh.reduce((a, f) => a + f.lines, 0);
+export const unread = (s: Status) => [...s.fresh, ...(s.taken ?? [])].reduce((a, f) => a + f.lines, 0);
 
 /** The status line, and any new edits, for one piece of the report. `clean` makes people's own words safe to show. */
 export function describe(s: Status, { max = Infinity, clean = (x: string) => x, rest = "" }: { max?: number; clean?: (x: string) => string; /** Where to read what `max` leaves out. */ rest?: string } = {}): string[] {
@@ -352,12 +411,15 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
   // An edit that's the same as before has nothing to show, unless that's all there is.
-  const news = s.fresh.filter((f) => !f.same && (f.lines || f.unit.kind !== "edit")), listed = news.length ? news : s.fresh;
-  const text = listed.map((f, i) => (f.on && listed[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length > max;
+  const news = s.fresh.filter((f) => !f.same && (f.lines || f.unit.kind !== "edit")), listed = news.length || s.taken ? news : s.fresh;
+  const block = (xs: { path: string; at: number; text: string }[]) => xs.map((b, i) => `${i ? "\n" : ""}${utf8(b.path)}:${b.at}\n${b.text.replace(/\n+$/, "")}`).join("\n").split("\n").map(visible), away = s.taken ? block(s.taken) : [];
+  const text = !listed.length ? [] : listed.map((f, i) => (f.on && listed[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length + away.length > max;
   const mark = (ls: string[]) => "`".repeat(Math.max(3, ...(ls.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1))), fence = mark(text);
-  const side = (s.beside ?? []).map((b, i) => `${i ? "\n" : ""}${utf8(b.path)}:${b.at}\n${b.text.replace(/\n+$/, "")}`).join("\n").split("\n").map(visible), room = !cut && text.length + side.length <= max;
+  const side = block(s.beside ?? []), room = !cut && text.length + away.length + side.length <= max;
   const tail = !s.beside?.length ? [] : room ? [`**From the base branch, not this PR.** The new lines share a name with ${count(s.beside.reduce((a, b) => a + b.lines, 0))} that came in with it, shown here to help you read them:`, "", mark(side) + "diff", ...side, mark(side), ""] : [`The new lines share a name with lines the base branch changed, which aren't shown: ${s.beside.map((b) => `${codeName(b.path)} near line ${b.at}`).join(", ")}.`, ""];
-  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${!unread(s) && s.fresh.some((f) => f.mode) ? "no new lines, but what kind of file it is" : !unread(s) ? "a file that can't be shown as lines, so open it to compare" : `${count(unread(s))} to read`}**`, "", ...said, ...(s.base?.length ? [`Left out, because they only came from the base branch: ${s.base.map((b) => `${count(b.lines)} in ${codeName(b.path)} (near line ${b.at.slice(0, 6).join(", ")}${b.at.length > 6 ? " and more" : ""})`).join("; ")}.`, ""] : []),
+  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${!unread(s) && s.fresh.some((f) => f.mode) ? "no new lines, but what kind of file it is" : !unread(s) && s.taken && !news.length ? "something was taken out" : !unread(s) ? "a file that can't be shown as lines, so open it to compare" : `${count(unread(s))} to read`}**`, "", ...said, ...(s.base?.length ? [`Left out, because they only came from the base branch: ${s.base.map((b) => `${count(b.lines)} in ${codeName(b.path)} (near line ${b.at.slice(0, 6).join(", ")}${b.at.length > 6 ? " and more" : ""})`).join("; ")}.`, ""] : []),
     ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map(codeName).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),
-    ...(cut ? [`⚠️ **${max ? "This isn't all of it" : "The new lines don't fit here"}.** ${rest}`, ""] : []), ...(max ? [fence + "diff", ...text.slice(0, max), fence, "", ...tail] : [])];
+    ...(s.clash?.length ? [`The base branch changed the same place in ${s.clash.map(codeName).join(", ")}, and the author chose what to keep. So this shows everything the PR does there now, not only what's new.`, ""] : []),
+    ...(cut ? [`⚠️ **${max ? "This isn't all of it" : "The new lines don't fit here"}.** ${rest}`, ""] : []), ...(max && text.length ? [fence + "diff", ...text.slice(0, max), fence, ""] : []),
+    ...(max > text.length && away.length ? ["**Taken out of the PR since it was read:**", "", mark(away) + "diff", ...away.slice(0, max - text.length), mark(away), ""] : []), ...(max ? tail : [])];
 }

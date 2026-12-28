@@ -7,9 +7,9 @@ import { blobs } from "./files.ts";
 import { codeName, git, latin1, utf8 } from "./git.ts";
 
 /** Something a file loads. No `name` means all of it. `prefix` is a path that's only finished while the program runs. */
-export type Use = { mod: string; name: string | null; level?: number; prefix?: boolean; /** Only text that looks like a path, so not finding it means nothing. */ soft?: boolean };
+export type Use = { mod: string; name: string | null; level?: number; prefix?: boolean; /** Only text that looks like a path, so not finding it means nothing. */ soft?: boolean; /** The name belongs to Python itself. */ std?: boolean };
 /** What a file loads, and what it hands on to whoever loads it. `as` is null when it hands on everything. */
-export type Links = { uses: Use[]; passes: (Use & { as: string | null })[]; /** Why some of what it loads can't be told. */ unsure?: string };
+export type Links = { uses: Use[]; passes: (Use & { as: string | null })[]; /** Why some of what it loads can't be told. */ unsure?: string; /** The names a Python file has, when it makes up others as they're asked for. */ lazy?: string[] };
 
 const JS = /\.[mc]?[jt]sx?$/, PAGE = /\.(vue|svelte|astro)$/, CODE = /\.([mc]?[jt]sx?|vue|svelte|astro)$/;
 const RUNTIME = "loads code by a name that's only known when it runs";
@@ -33,11 +33,19 @@ function jsLinks(path: string, src: string): Links {
     while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e))) e = e.expression;
     return !e || !ts.isObjectLiteralExpression(e) ? [] : e.properties.flatMap((x) => (ts.isShorthandPropertyAssignment(x) ? [x.name.text] : ts.isSpreadAssignment(x) && ts.isIdentifier(x.expression) ? [x.expression.text] : ts.isPropertyAssignment(x) ? (ts.isIdentifier(x.initializer) ? [x.initializer.text] : inside(x.initializer)) : []));
   };
+  /** The names a value is made from, as in `memo(View)`, `api.get` or `Object.assign({}, { get })`. */
+  const from = (e?: ts.Expression): string[] => {
+    if (!e) return [];
+    if (ts.isIdentifier(e)) return [e.text];
+    if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return from(e.expression);
+    if (ts.isCallExpression(e) || ts.isNewExpression(e)) return [...from(e.expression), ...(e.arguments ?? []).flatMap(from)];
+    return ts.isObjectLiteralExpression(e) ? e.properties.flatMap((x) => (ts.isShorthandPropertyAssignment(x) ? [x.name.text] : ts.isSpreadAssignment(x) ? from(x.expression) : ts.isPropertyAssignment(x) ? from(x.initializer) : [])) : [];
+  };
   const walk = (n: ts.Node, shown: string | null | undefined): void => {
     if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isImportEqualsDeclaration(n)) return top(n);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) { const o = inside(n.initializer); if (o.length) held.set(n.name.text, o); }
-    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); if (ts.isIdentifier(d.name)) for (const x of inside(d.initializer)) sent.push([d.name.text, x]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
-    if (ts.isExportAssignment(n)) { for (const x of inside(n.expression)) sent.push([n.isExportEquals ? "" : "default", x]); if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
+    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); if (ts.isIdentifier(d.name)) for (const x of new Set([...inside(d.initializer), ...from(d.initializer)])) sent.push([d.name.text, x]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
+    if (ts.isExportAssignment(n)) { for (const x of new Set([...inside(n.expression), ...from(n.expression)])) sent.push([n.isExportEquals ? "" : "default", x]); if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
     if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer) && ts.isIdentifier(n.initializer.expression) && n.initializer.expression.text === "require") {
       const mod = text(n.initializer.arguments[0]);
       if (mod !== undefined) for (const b of ts.isIdentifier(n.name) ? [{ name: n.name, was: null }] : n.name.elements.flatMap((e) => (ts.isBindingElement(e) && ts.isIdentifier(e.name) ? [{ name: e.name, was: e.propertyName && ts.isIdentifier(e.propertyName) ? e.propertyName.text : e.name.text }] : []))) local.set(b.name.text, { mod, name: b.was });
@@ -49,9 +57,9 @@ function jsLinks(path: string, src: string): Links {
         if (ts.isIdentifier(n.right)) sent.push([to[1] ?? "", n.right.text]);
         else if (ts.isObjectLiteralExpression(n.right)) for (const x of n.right.properties) {
           if (ts.isShorthandPropertyAssignment(x)) sent.push([x.name.text, x.name.text]);
-          else if (ts.isPropertyAssignment(x) && ts.isIdentifier(x.initializer)) sent.push([ts.isIdentifier(x.name) ? x.name.text : "", x.initializer.text]);
+          else if (ts.isPropertyAssignment(x)) for (const y of from(x.initializer)) sent.push([ts.isIdentifier(x.name) ? x.name.text : "", y]);
           else if (ts.isSpreadAssignment(x) && ts.isIdentifier(x.expression)) sent.push(["", x.expression.text]);
-        }
+        } else for (const x of from(n.right)) sent.push([to[1] ?? "", x]);
       }
     }
     if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
@@ -179,7 +187,7 @@ export function linker(repo: string, head: string) {
       if (u.level) { let d = posix.dirname(from); for (let i = 1; i < u.level; i++) d = posix.dirname(d); const t = posix.join(d, r).replace(/^\.$/, "").replace(/\/$/, ""); return fits(t).filter((p) => stem(p) === t); }
       if (!r) return [];
       // Any changed file that fits counts. An unchanged one is only followed if its folder could be where imports start.
-      return fits(r).filter((p) => stem(p) === r || (stem(p).endsWith("/" + r) && (changed.has(p) || !here.has(`${stem(p).slice(0, -r.length - 1)}/__init__.py`))));
+      return fits(r).filter((p) => stem(p) === r || (stem(p).endsWith("/" + r) && (posix.dirname(p) === posix.dirname(from) || !u.std) && ((changed.has(p) && (r.includes("/") || posix.dirname(p) === posix.dirname(from))) || !here.has(`${stem(p).slice(0, -r.length - 1)}/__init__.py`))));
     };
     const sub = u.name ? get(rel ? `${rel}/${latin1(u.name)}` : latin1(u.name)) : [];
     return sub.length ? sub : get(rel);
@@ -190,7 +198,7 @@ export function linker(repo: string, head: string) {
     const py = new Map(need.filter((p) => p.endsWith(".py") && text.get(p) != null).map((p) => [p, text.get(p)!])), facts = py.size ? factsFor(py) : new Map();
     for (const p of need) {
       const s = text.get(p), f = facts.get(p);
-      known.set(p, s == null ? { uses: [], passes: [] } : CODE.test(p) ? jsLinks(p, utf8(s)) : f?.links ? { uses: f.links.uses, passes: f.links.passes, ...(f.links.runtime ? { unsure: RUNTIME } : {}) } : f?.error ? { uses: [], passes: [], unsure: "couldn't be read" } : { uses: [], passes: [] });
+      known.set(p, s == null ? { uses: [], passes: [] } : CODE.test(p) ? jsLinks(p, utf8(s)) : f?.links ? { uses: f.links.uses, passes: f.links.passes, ...(f.links.lazy ? { lazy: f.links.lazy } : {}), ...(f.links.runtime ? { unsure: RUNTIME } : {}) } : f?.error ? { uses: [], passes: [], unsure: "couldn't be read" } : { uses: [], passes: [] });
     }
   };
 
@@ -228,6 +236,7 @@ export function linker(repo: string, head: string) {
       next = through.flatMap(({ file, name, first }) => {
         // Importing a whole Python module isn't asking for everything it imports, unless it's a package's front page.
         if (name === null && file.endsWith(".py") && !file.endsWith("__init__.py")) return [];
+        const { lazy } = known.get(file)!; if (lazy && name && !lazy.includes(name) && !start.includes(file)) say(first, `gets \`${clean(name)}\` from ${codeName(file)}, which finds it by a name that's only known when it runs`);
         return known.get(file)!.passes.filter((p) => name === null || p.as === null || p.as === name).map(({ as, ...p }) => ({ file, first, use: as === null && p.name === null ? { ...p, name } : p }));
       });
     }

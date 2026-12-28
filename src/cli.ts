@@ -11,8 +11,8 @@ import { git, latin1, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith, readWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
-import { approve, load, save, snapshot, undo, type Review } from "./review.ts";
-import type { Config } from "./risk.ts";
+import { approve, followNames, load, save, snapshot, undo, type Review } from "./review.ts";
+import { readConfig } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { hub, look } from "./watch.ts";
 import { quote, tool } from "./tools.ts";
@@ -59,6 +59,15 @@ const gh = (args: string[], input?: string) => {
   return input === undefined ? run("ignore") : withInput(input, run);
 };
 
+/** Saves what a report showed. A run can take minutes, so decisions saved since it began are kept too. */
+function remember(file: string, { c, plan, rows, approvals }: Awaited<ReturnType<typeof analyze>>, title: string, before: Review | undefined) {
+  const now = load(file)?.approvals ?? [], late = JSON.stringify(now) !== JSON.stringify(before?.approvals ?? []);
+  // Keep this version so a later push can be compared with it, even after a force-push.
+  for (const x of [c.head, c.base]) git(c.repo, ["update-ref", `refs/tranche/seen/${x}`, x]);
+  save(file, { ...snapshot(c, plan.pieces, late ? followNames(c, { head: c.head, pieces: [], approvals: now }).approvals : approvals), title, commits: rows.map((r) => r.commit) });
+  if (late) log("⚠️ you approved or sent back something while this was running. That's saved, but this report doesn't show it yet. Run it again to see it");
+}
+
 function needSetup(repo: string) {
   try { gh([`repos/${repo}/contents/.github/workflows/tranche.yml`, "--jq", ".sha"]); }
   catch { throw new Error(`${repo} isn't set up for Tranche yet, so nothing was posted. See https://github.com/tranchehq/tranche/blob/main/docs/github.md`); }
@@ -104,10 +113,11 @@ async function watch(repo: string, minLines: number, to: Choice, deep: boolean) 
   for (;;) {
     try {
       await look(h, seen, minLines, async (n) => {
-        const url = `https://github.com/${repo}/pull/${n}`, src = fetchPr(url);
-        const { c, plan } = await analyze(src, { url, to, read: deep ? readWith({ ...to, about: src.label }) : undefined, log });
-        save(reviewFile(prKey(url)), snapshot(c, plan.pieces));
-        log(`#${n}: ${plan.pieces.length} pieces, shared at ${share(url)}`);
+        const url = `https://github.com/${repo}/pull/${n}`, src = fetchPr(url), file = reviewFile(prKey(url)), before = load(file);
+        // Someone may have started reviewing it here already.
+        const done = await analyze(src, { url, before, reuse: !!before?.approvals.length, to, read: deep ? readWith({ ...to, about: src.label }) : undefined, log });
+        remember(file, done, src.title, before);
+        log(`#${n}: ${done.plan.pieces.length} pieces, shared at ${share(url)}`);
       }, log);
     } catch (e) { log(`couldn't check GitHub, trying again in a minute: ${String((e as Error).message).split("\n")[0]}`); }
     await new Promise((r) => setTimeout(r, 60_000));
@@ -119,17 +129,19 @@ async function main() {
   // main..my-branch, in the repository this is run from.
   const at = ON_REVIEW.includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
   if (range && !v.repo) {
-    try { v.repo = git(".", ["rev-parse", "--show-toplevel"]).trim(); } catch { throw new Error("run this inside the repository that has the branch."); }
+    try { v.repo = utf8(git(".", ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "")); } catch { throw new Error("run this inside the repository that has the branch."); }
     [, v.base, v.head] = range;
     positionals.splice(at, 1);
   }
   // HEAD is whichever branch is checked out, and each branch has a review of its own.
-  if (v.repo && v.head === "HEAD") try { v.head = git(v.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).trim(); } catch { /* no branch is checked out */ }
+  if (v.repo && v.head === "HEAD") try { v.head = utf8(git(v.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).trim()); } catch { /* no branch is checked out */ }
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
   const to = choose(v.ai);
   if (positionals[0] === "where") return console.log(where(to));
   if (v.repo) try { git(v.repo, ["rev-parse", "--git-dir"]); } catch { throw new Error(existsSync(v.repo) ? `${v.repo} isn't a Git repository.` : `there's no folder at ${v.repo}. Check the path after --repo.`); }
+  // Git gives and takes paths from the folder it's run in, so a folder inside the repository would leave out everything around it.
+  if (v.repo) try { if (git(v.repo, ["rev-parse", "--show-prefix"]).trim()) v.repo = utf8(git(v.repo, ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "")); } catch { /* a repository with no files checked out */ }
   if (ON_REVIEW.includes(positionals[0])) {
     const doing = positionals[0];
     const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).flatMap((n) => n.split(",").filter(Boolean)).flatMap((n) => {
@@ -157,7 +169,8 @@ async function main() {
       if (numbers.length !== 1 || !commit) throw new Error(saved.commits ? `Choose one piece from 1 to ${saved.commits.length}.` : "Make the report again first, then try this.");
       // Escape codes in the code itself could repaint the terminal, so they're shown as symbols.
       const color = process.stdout.isTTY && !process.env.NO_COLOR, paint = (l: string) => (/^(\+\+\+|---|diff |index )/.test(l) ? `\x1b[1m${l}\x1b[m` : l[0] === "+" ? `\x1b[32m${l}\x1b[m` : l[0] === "-" ? `\x1b[31m${l}\x1b[m` : l.startsWith("@@") ? `\x1b[36m${l}\x1b[m` : l);
-      const code = visible(utf8(git(where, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${commit}^`, commit]))), shown = color ? code.split("\n").map(paint).join("\n") : code;
+      // The PR's own .gitattributes could call its code binary, which would hide it. This makes Git read them from an empty folder.
+      const code = visible(utf8(git(where, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${commit}^`, commit], undefined, { GIT_ATTR_SOURCE: git(where, ["mktree"], "").trim() }))), shown = color ? code.split("\n").map(paint).join("\n") : code;
       if (!process.stdout.isTTY) return void process.stdout.write(shown);
       const id = git(where, ["hash-object", "-w", "--stdin"], latin1(shown)).trim();
       process.exitCode = spawnSync(tool("git")[0], ["-C", where, "-p", "cat-file", "blob", id], { stdio: "inherit" }).status ?? 1;
@@ -186,7 +199,10 @@ async function main() {
     throw new Error(`there's no command "${positionals[0]}".${near ? ` Did you mean: tranche ${near}` : " To see them all: tranche --help"}`);
   }
   if (positionals[0]) parsePr(positionals[0]);
-  need(positionals[0] ? ["git", "gh"] : ["git"]);
+  const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
+  const cfgPath = join(process.cwd(), "tranche.json"), cfg = existsSync(cfgPath) ? readConfig(readFileSync(cfgPath, "utf8")) : {};
+  // Everything that's missing is said at once, before a long download.
+  need([...(positionals[0] ? ["git", "gh"] as const : ["git"] as const), ...(to.ai === "ollama" || (!v.replan && (approvals.length || (v.deep && before))) ? [] : [to.ai])]);
   const t0 = Date.now();
   log("reading the change");
   const src = positionals[0] ? fetchPr(positionals[0]) : (() => {
@@ -201,20 +217,16 @@ async function main() {
   })();
   if (!positionals[0]) try {
     // Only commits are reviewed. Someone who just edited a file would otherwise think their edit had been looked at.
-    const on = git(v.repo!, ["symbolic-ref", "-q", "--short", "HEAD"]).trim(), n = on === v.head!.replace(/^refs\/heads\//, "") || v.head === "HEAD" ? git(v.repo!, ["status", "--porcelain", "-z", "--no-renames"]).split("\0").filter(Boolean).length : 0;
+    const on = utf8(git(v.repo!, ["symbolic-ref", "-q", "--short", "HEAD"]).trim()), n = on === v.head!.replace(/^refs\/heads\//, "") || v.head === "HEAD" ? git(v.repo!, ["status", "--porcelain", "-z", "--no-renames"]).split("\0").filter(Boolean).length : 0;
     if (n) log(`⚠️ ${n} file${n === 1 ? " has" : "s have"} edits that aren't committed, so they're not part of this review. Commit them first to include them`);
   } catch { /* no branch is checked out, or there are no files here */ }
-  const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
-  const cfgPath = join(process.cwd(), "tranche.json");
-  const cfg: Config = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-  const { c, plan, rows, md } = await analyze(src, { url: positionals[0], before, reuse: (approvals.length > 0 || (!!v.deep && before?.head === src.head)) && !v.replan, check: v.check, cfg, to, advise: adviseWith({ ...to, about: src.label }), read: v.deep ? readWith({ ...to, about: src.label }) : undefined, log });
+  const done = await analyze(src, { url: positionals[0], before, reuse: (approvals.length > 0 || (!!v.deep && before?.head === src.head)) && !v.replan, check: v.check, cfg, to, advise: adviseWith({ ...to, about: src.label }), read: v.deep ? readWith({ ...to, about: src.label }) : undefined, log }), { c, plan, rows, md } = done;
   mkdirSync(join(DATA, "reports"), { recursive: true });
   const file = join(DATA, "reports", src.label);
   writeFileSync(file + ".md", md);
   writeFileSync(file + ".json", JSON.stringify({ source: src, attempts: plan.attempts, merged: plan.merged, seconds: (Date.now() - t0) / 1000, pieces: rows }, null, 2));
-  // Keep this version so a later push can be compared with it, even after a force-push.
-  for (const x of [c.head, c.base]) git(c.repo, ["update-ref", `refs/tranche/seen/${x}`, x]);
-  save(saved, { ...snapshot(c, plan.pieces, approvals), title: src.title, commits: rows.map((r) => r.commit) });
+  remember(saved, done, src.title, before);
+  if (rows.some((r) => r.check === "FAILED")) process.exitCode = 1;
   console.log(md);
   const what = positionals[0] ?? src.from, open = rows.flatMap((r, i) => (["approved", "waiting"].includes(r.review?.state ?? "") ? [] : [i + 1]));
   if (open.length) log(`once you've read a piece: tranche approve ${what} ${open[0]}\n  if it isn't right:         tranche changes ${what} ${open[0]} --note "what to fix"\n  (add --fix to have Claude fix it right away)`);

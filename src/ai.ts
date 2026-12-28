@@ -30,9 +30,10 @@ export function fits(x: any, s: Schema): boolean {
 
 /** The JSON in an answer that may have words or a code fence around it. */
 export function readJson(text: string, schema: Schema): unknown {
-  const end = text.lastIndexOf("}") + 1;
+  /** Where the object that starts at `at` ends. Brackets inside its strings don't count. */
+  const close = (at: number) => { let deep = 0, quoted = false; for (let i = at; i < text.length; i++) { const c = text[i]; if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; } else if (c === '"') quoted = true; else if (c === "{") deep++; else if (c === "}" && !--deep) return i + 1; } return text.length; };
   for (let at = text.indexOf("{"), tries = 0; at >= 0 && tries < 50; at = text.indexOf("{", at + 1), tries++) {
-    try { const x = JSON.parse(text.slice(at, end)); if (fits(x, schema)) return x; } catch { /* try the next one */ }
+    try { const x = JSON.parse(text.slice(at, close(at))); if (fits(x, schema)) return x; } catch { /* try the next one */ }
   }
   throw new Error("the answer wasn't in the right format");
 }

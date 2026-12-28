@@ -7,7 +7,7 @@ import { buildStep } from "../src/units.ts";
 import { coverage, makePlan, newProblems, buildSteps, type Piece } from "../src/plan.ts";
 import { basicCheckLines, sameButDocs, sameProgram } from "../src/check.ts";
 import { generatedFiles, movedLines } from "../src/kinds.ts";
-import { judge, owners } from "../src/risk.ts";
+import { judge, owners, readConfig } from "../src/risk.ts";
 import { change, verdict } from "./helper.ts";
 
 const tree = (c: ReturnType<typeof change>) => git(c.repo, ["rev-parse", `${c.head}^{tree}`]).trim();
@@ -149,4 +149,14 @@ test("Rust and Go: comments are ignored, but strings, doc comments and directive
   assert.ok(!sameProgram("a.go", "x := `\n// a`\n", "x := `\n// b`\n"));
   assert.ok(!sameProgram("a.go", "//go:build linux\npackage a\n", "//go:build darwin\npackage a\n"));
   assert.ok(!sameProgram("a.go","// #define A 1\nimport \"C\"\n", "// #define A 2\nimport \"C\"\n"));
+});
+
+test("a file that became a folder is counted once, and the reader's own Git settings don't matter", () => {
+  const c = change({ conf: "a\nb\n", "z.txt": "z\n" }, { conf: null, "conf/x": "1\n2\n", "conf/y": "3\n", "z.txt": "zz\n" }, (d) => { git(d, ["config", "diff.orderFile", "/no/such/file"]); git(d, ["config", "diff.ignoreSubmodules", "all"]); });
+  assert.deepEqual(c.units.map((u) => [u.path, u.added, u.removed]), [["conf", 0, 2], ["conf/x", 2, 0], ["conf/y", 1, 0], ["z.txt", 1, 1]]); assert.equal(buildStep(c, new Set(c.units.map((u) => u.id))).tree, tree(c));
+});
+
+test("a mistake in tranche.json is named", () => {
+  assert.deepEqual(readConfig('\uFEFF{ "careful": ["^b/"] }'), { careful: ["^b/"] }); assert.deepEqual(readConfig("{}"), {});
+  for (const [text, why] of [["{", /tranche\.json can't be used/], ["[]", /has to be an object/], ['{"careful":"^b"}', /list of patterns/], ['{"careful":["("]}', /"\(" isn't a valid pattern/]] as const) assert.throws(() => readConfig(text), why);
 });

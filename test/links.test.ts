@@ -22,6 +22,12 @@ test("a change behind an index file is seen, however it's passed along", () => {
   hits("import, then export", via(`import { pick as p } from "./select";\nexport { p as pick };`));
   hits("default", via(`import S from "./select";\nexport default S;`, `import UI from "./ui";`));
   hits("namespace", via(`export * as pick from "./select";`));
+  hits("wrapped", via(`import { pick as p } from "./select";\nexport const pick = memo(p);`));
+  hits("by property", via(`import * as s from "./select";\nexport const pick = s.pick;`));
+  hits("merged into an object", via(`import { pick } from "./select";\nexport const api = Object.assign({}, { pick });`, `import { api } from "./ui";`));
+  hits("CommonJS, by property", { "a.js": `const { pick } = require("./ui");`, "ui/index.js": `const s = require("./select");\nexports.pick = s.pick;`, "ui/select.js": "exports.pick = 1;" }, "ui/select.js");
+  hits("CommonJS, in an object", { "a.js": `const { pick } = require("./ui");`, "ui/index.js": `const s = require("./select");\nmodule.exports = { pick: s.pick, other() {} };`, "ui/select.js": "exports.pick = 1;" }, "ui/select.js");
+  misses("only used inside a function", via(`import { pick } from "./select";\nexport const run = () => 1;\nconst x = pick;`, `import { run } from "./ui";`));
   hits("lazy", via(`export const pick = lazy(() => import("./select"));`));
   hits("two index files", via(`export * from "./more";`, undefined, { "ui/more/index.ts": `export * from "../select";` }));
   hits("a loop", via(`export * from "./more";`, undefined, { "ui/more.ts": `export * from "./index";\nexport * from "./select";` }));
@@ -69,6 +75,18 @@ test("Python packages that pass things along are followed", () => {
   hits("whole package", files("import ui\nui.pick\n", "from .select import pick\n"), "ui/select.py");
   hits("by name", files("import importlib\nimportlib.import_module('ui.select')\n", ""), "ui/select.py");
   misses("another name", files("from ui import other\n", "from .select import pick\nfrom .other import other\n"), "ui/select.py");
+});
+
+test("a Python name only counts as the project's own where it could be", () => {
+  const pkg = { "app/__init__.py": "", "app/core/__init__.py": "" }, core = (n: string) => ({ ...pkg, [`app/core/${n}.py`]: "A = 1\n" });
+  misses("Python's own module", { "app/a.py": "import logging\n", ...core("logging") }, "app/core/logging.py");
+  misses("Python's own module, and a folder that isn't a package", { "app/a.py": "import logging\n", "tools/x/logging.py": "A = 1\n" }, "tools/x/logging.py");
+  misses("a package from outside", { "app/a.py": "import redis\n", ...core("redis") }, "app/core/redis.py");
+  hits("next to it", { "app/core/a.py": "import helper\n", ...core("helper") }, "app/core/helper.py");
+  hits("by its full path", { "x/a.py": "from app.core.redis import A\n", ...core("redis") }, "app/core/redis.py");
+  hits("swapped out in a test", { "t/test_a.py": "@patch('app.core.mail.send')\ndef test(): pass\n", ...core("mail") }, "app/core/mail.py");
+  const lazy = follow({ "x/a.py": "from app import f\n", "app/__init__.py": "def __getattr__(name): return load(name)\nknown = 1\n", "app/b.py": "def f(): pass\n" }, ["app/b.py"]); assert.match(lazy.unsure.join(), /gets `f` from `app\/__init__\.py`/);
+  misses("a name that's really there", { "x/a.py": "from app import known\n", "app/__init__.py": "def __getattr__(name): return load(name)\nknown = 1\n", "app/b.py": "def f(): pass\n" }, "app/b.py");
 });
 
 test("a deleted file and an odd file name are handled", () => {

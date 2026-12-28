@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { codeName, git } from "../src/git.ts";
 import type { Piece } from "../src/plan.ts";
-import { approve, describe, edits, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
+import { approve, describe, edits, followNames, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
 import { buildStep, readChange, type Change } from "../src/units.ts";
 import { prepare } from "../src/langs.ts";
 import { change, type Files } from "./helper.ts";
@@ -238,4 +238,46 @@ test("a file with an accent in its name, or one the PR marks as binary, is still
   assert.equal(c.units.length, 1); assert.match(c.units[0].text, /\+os\.system\(x\)/); assert.equal(c.units[0].added, 1);
   const hide = change({ "a.js": "a\nb\n" }, { "a.js": "a\nevil()\n", ".gitattributes": "a.js -diff\n" });
   assert.match(hide.units.find((u) => u.path === "a.js")!.text, /\+evil\(\)/);
+});
+
+/** One file that's read on one version, then pushed again after the base branch changed too. */
+const settle = (old: string, read: string, base: string, after: string, asks?: string) => {
+  const c = change({ "p.py": old }, { "p.py": read }), r = approve(snapshot(c, byFile(c)), [1], "Sam", "2026-01-02T00:00:00Z", asks);
+  const save = (s: string) => { git(c.repo, ["read-tree", "--empty"]); git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},p.py`]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); };
+  const next = readChange(c.repo, save(base), save(after)), s = now(next, r); return { next, r, s, text: s.all[0] ? describe(s.all[0]).join("\n") : "" };
+};
+
+test("a settled merge conflict shows all the PR does there, and what was dropped", () => {
+  const f = (...mid: string[]) => ["start", "a = 1", "b = 2", ...mid, "c = 3", "d = 4", "end", ""].join("\n");
+  const dropped = settle(f("total = p"), f("check(user)", "total = p * rate"), f("total = p - off"), f("total = p * rate - off"));
+  assert.equal(dropped.s.state["p.py"], "changed"); assert.match(dropped.text, /^-total = p - off\n\+total = p \* rate - off$/m); assert.match(dropped.text, /Taken out of the PR[\s\S]*^-check\(user\)$/m); assert.match(dropped.text, /author chose what to keep/);
+  const kept = settle(f("if debug: skip()", "total = p"), f("if debug: skip()", "total = p * rate"), f("need(user)", "total = p"), f("if debug: skip()", "need(user)", "total = p * rate"));
+  assert.match(kept.text, /^\+if debug: skip\(\)$/m, "the line the base branch removed is the PR's doing now"); assert.doesNotMatch(kept.text, /^\+need\(user\)$/m, "the base branch's own line isn't");
+  const far = (x: string, ...mid: string[]) => x + "\n" + "k\n".repeat(20) + f(...mid), both = settle(far("top", "total = p"), far("mine", "total = p * rate"), far("top", "total = p - off"), far("mine", "total = p * rate - off"));
+  assert.doesNotMatch(both.text, /^\+mine$/m, "an edit elsewhere in the file that was read isn't shown again");
+});
+
+test("an edit that's taken out is shown, also when nothing else in the file is new", () => {
+  const L = (at: Record<number, string>) => Array.from({ length: 60 }, (_, i) => (at[i] ?? `line ${i}`) + "\n").join(""), both = L({ 9: "ten", 49: "fifty" });
+  const asked = settle(L({}), both, L({}), L({ 9: "ten" }), "remove fifty"); assert.equal(asked.s.state["p.py"], "changed"); assert.match(asked.text, /Changed since Sam asked for changes: 2 lines[\s\S]*> remove fifty[\s\S]*^-fifty$/m);
+  const approved = settle(L({}), both, L({}), L({ 9: "ten" })); assert.equal(approved.s.state["p.py"], "changed"); assert.match(approved.text, /^-fifty\n\+line 49$/m); assert.equal(unread(approved.s.all[0]), 2);
+  const again = now(approved.next, approve(snapshot(approved.next, byFile(approved.next), approved.r.approvals), [1], "Sam", "2026-01-03T00:00:00Z")); assert.equal(again.state["p.py"], "approved"); assert.deepEqual(again.gone, []);
+  assert.notEqual(settle(L({}), both, L({ 49: "fifty" }), L({ 9: "ten", 49: "fifty" })).s.state["p.py"], "changed", "the base branch has that edit now, so nobody took it out");
+});
+
+test("a file that leaves the PR is said in the piece it was part of, or on its own", () => {
+  const files = { "a.txt": body("a").join(""), "b.txt": body("b").join("") }, c = change(files, { "a.txt": put("a", 5, "x\n"), "b.txt": put("b", 5, "y\n") }), out = () => readChange(c.repo, c.base, (() => { git(c.repo, ["read-tree", c.head]); git(c.repo, ["update-index", "--cacheinfo", `100644,${git(c.repo, ["rev-parse", `${c.base}:b.txt`]).trim()},b.txt`]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); })());
+  const one: Piece[] = [{ title: "All", purpose: "", risk: "low", reason: "", units: c.units.map((u) => u.id) }], r = approve(snapshot(c, one), [1], "Sam", "2026-01-02T00:00:00Z"), next = out(), s = now(next, r);
+  assert.equal(s.state.All, "changed"); assert.match(describe(s.all[0]).join("\n"), /something was taken out[\s\S]*b\.txt:1\n\(the PR doesn't change this file any more\)/);
+  const again = approve(snapshot(next, regroup(next, r), r.approvals), [1], "Sam", "2026-01-03T00:00:00Z"); assert.equal(now(next, again).state.All, "approved"); assert.deepEqual(now(next, again).gone, []);
+  const landed = readChange(c.repo, (() => { git(c.repo, ["read-tree", c.base]); git(c.repo, ["update-index", "--cacheinfo", `100644,${git(c.repo, ["rev-parse", `${c.head}:b.txt`]).trim()},b.txt`]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); })(), c.head); assert.notEqual(now(landed, r).state.All, "changed", "it's on the base branch now, so nobody took it out");
+  const two = approve(snapshot(c, byFile(c)), [2], "Sam", "2026-01-02T00:00:00Z", "no"), pieces = regroup(next, two), t = statuses(next, pieces, buildStep(next, new Set(next.units.map((u) => u.id))).contents, two.approvals); assert.deepEqual(t.dropped, [{ piece: "b.txt", paths: ["b.txt"] }]);
+});
+
+test("a renamed file keeps its piece, and what was decided about it", () => {
+  const files = { "a.txt": body("a").join("") }, c = change(files, { "a.txt": put("a", 5, "x\n") }), r = approve(snapshot(c, byFile(c)), [1], "Sam", "2026-01-02T00:00:00Z");
+  const put_ = (path: string, s: string) => { git(c.repo, ["read-tree", "--empty"]); git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${path}`]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); };
+  const old = body("a").join(""), x = put("a", 5, "x\n"), see = (base: string, head: string) => { const n = readChange(c.repo, base, head), s = now(n, followNames(n, r)); return { s, text: describe(s.all[0]).join("\n") }; };
+  for (const [who, base] of [["the author", c.base], ["the base branch", put_("c.txt", old)]] as const) { const { s, text } = see(base, put_("c.txt", x)); assert.deepEqual(s.state, { "a.txt": "recheck" }, who); assert.match(text, /`a\.txt` is called `c\.txt` now/, who); assert.deepEqual(s.gone, [], who); }
+  const more = see(put_("c.txt", old), put_("c.txt", x.replace("a20 = 20", "new"))); assert.equal(more.s.state["a.txt"], "changed"); assert.match(more.text, /^-a20 = 20\n\+new$/m); assert.doesNotMatch(more.text, /^\+x$/m);
 });

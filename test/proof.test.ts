@@ -52,6 +52,7 @@ test("every changed line is read, whatever ends it", () => {
 
 test("text from a PR can't hide or repaint anything, and file names stay readable", async () => {
   assert.equal(visible("a\r\nb\rc\x1b[2J\td\u202ee é 👍\n"), "a\nb\u240dc\u241b[2J\td<U+202E>e é 👍\n");
+  assert.equal(visible("is\u200bAdmin user\u200d \u{e0041} 👩\u200d💻"), "is<U+200B>Admin user<U+200D> <U+E0041> 👩\u200d💻", "nothing hides in a name, and emoji stay whole");
   const { md } = await report(change({ "é.txt": "a\n" }, { "é.txt": "b\n" })); assert.match(md, /- `é\.txt`/);
   assert.match((await report(change({}, { "long.txt": "x\n".repeat(400) }))).md, /only saw the start of 1 long edit/); assert.doesNotMatch(md, /only saw/);
 });

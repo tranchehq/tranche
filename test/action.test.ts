@@ -11,7 +11,7 @@ const BOT = { login: "github-actions[bot]", type: "Bot" }, T0 = Date.parse("2026
 /** A pretend GitHub holding one PR, two files, and whatever people comment. */
 function world() {
   const c = change({ "k.txt": "k\n" }, { "a.py": L("a"), "b.py": L("b") });
-  const w = { head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any };
+  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any };
   const api: Api = async (method, path, body: any) => {
     if (path.endsWith("/permission")) return { permission: { sam: "write", ann: "admin", dev: "write" }[path.split("/").at(-2)!] ?? "read" };
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
@@ -23,7 +23,7 @@ function world() {
   };
   const plan = (order = ["u1", "u2"]) => planComment(snapshot(c, order.map((u) => ({ title: `Piece ${u}`, purpose: "p", risk: "low", reason: "r", units: [u] }))));
   const say = (login: string, body: string, s: number, more = {}) => w.comments.push({ id: 1000 + w.comments.length, body, user: { login, type: "User" }, created_at: at(s), updated_at: at(s), ...more });
-  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => ({ repo: c.repo, base: c.base, head: w.head, title: "t", label: "r-1" }) }); };
+  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => ({ repo: c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }) }); };
   const push = (files: Record<string, string>) => {
     git(c.repo, ["read-tree", c.head]);
     for (const [p, s] of Object.entries(files)) git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${p}`]);
@@ -111,7 +111,12 @@ test("commands, hidden state and outside text are read strictly", () => {
   assert.deepEqual(parseCommand(" /tranche \n")?.kind, "run");
   assert.deepEqual(parseCommand("/tranche changes 1, 3: fix 2 things"), { kind: "changes", numbers: [1, 3], said: "fix 2 things" });
   assert.deepEqual(parseCommand("/tranche changes 2\nwhy\nnot"), { kind: "changes", numbers: [2], said: "why\nnot" });
-  for (const s of ["/tranche approve", "/tranche approve all", "/tranche changes", "/tranche changes 1 because", "/tranche changes: 1", "please /tranche", "> /tranche approve 1", "/tranche approve 1\nnot really", "/tranches", "/tranche plan\nhello"]) assert.equal(parseCommand(s), undefined, s);
+  for (const [s, numbers] of [["1-3", [1, 2, 3]], ["1 - 2, 4", [1, 2, 4]], ["#1, #2 and 4", [1, 2, 4]], ["1 & 2", [1, 2]]] as const) assert.deepEqual(parseCommand(`/tranche approve ${s}`), { kind: "approve", numbers }, s);
+  assert.deepEqual(parseCommand("/tranche changes 1 because 2 is wrong"), { kind: "changes", numbers: [1], said: "because 2 is wrong" }); assert.deepEqual(parseCommand("/tranche changes 2 10ms is slow"), { kind: "changes", numbers: [2], said: "10ms is slow" });
+  for (const s of ["please /tranche", "> /tranche approve 1", "/tranches"]) assert.equal(parseCommand(s), undefined, s);
+  // Anything else gets an answer, so nobody thinks it was counted.
+  for (const s of ["/tranche approve", "/tranche approve all", "/tranche approve 3-1", "/tranche approve 1 but not 2", "/tranche approve 1\nnot really", "/tranche changes", "/tranche changes: 1", "/tranche undo 1", "/tranche plan\nhello"]) assert.equal(parseCommand(s)?.kind, "unknown", s);
+  const t0 = Date.now(); parseCommand("/tranche approve 1" + " ".repeat(60_000) + "x"); parseCommand("/tranche changes " + "1 ".repeat(30_000) + "-"); assert.ok(Date.now() - t0 < 2000, "a strange comment doesn't take long");
   assert.equal(unpack("hello"), undefined); assert.equal(unpack("<!-- tranche:v1 AAAA -->"), undefined);
   const s = { review: { head: "h", pieces: [], approvals: [] }, by: "sam", shown: "x", last: 3 }; assert.deepEqual(unpack(pack(s) + "\nmore"), s);
   const t = safe("hi @team <img src=x> [a](https://evil.example) #12 `@keep|x`");
@@ -131,4 +136,21 @@ test("an approval lasts only as long as the comment behind it", async () => {
   const { w, say, go, report } = world(); await go(0); say("sam", "/tranche approve 1", 60); say("ann", "/tranche approve 2", 61); w.editor = "broken"; await go(62); assert.match(report(), /2 of 2/, "a failed check on the editor doesn't lose approvals");
   w.comments.find((x) => x.user.login === "sam").updated_at = at(70); await go(80); assert.match(report(), /1 of 2 pieces approved/); assert.match(report(), /sam's earlier decision no longer counts/);
   w.comments = w.comments.filter((x) => x.user.login !== "ann"); await go(90); assert.match(report(), /ann's earlier decision/); assert.match(report(), /review this in 2 pieces/);
+});
+
+test("a command that isn't understood gets an answer", async () => {
+  const { w, say, go, report } = world(); await go(0);
+  say("sam", "/tranche approve 1 LGTM `x`", 60); say("sam", "/tranche undo 1", 61); await go(62);
+  assert.match(report(), /`\/tranche approve 1 LGTM x` wasn't counted: .*approve 1 3/); assert.match(report(), /delete the comment that made it/); assert.match(report(), /review this in 2 pieces/); assert.deepEqual(w.reactions.slice(-2), ["confused", "confused"]);
+  await go(120); assert.doesNotMatch(report(), /wasn't counted/, "it's only said once");
+});
+
+test("a PR that ends up with no changes keeps its decisions, and a mistake in the project's rules is said", async () => {
+  const { w, say, go, push, report } = world(); await go(0); say("sam", "/tranche approve 1", 60); await go(61); const first = w.head;
+  w.head = git(w.c.repo, ["commit-tree", `${w.c.base}^{tree}`, "-p", w.c.base, "-m", "x"]).trim();
+  assert.equal(await go(120), "nothing to review"); assert.match(report(), /this PR changes nothing/); assert.equal(unpack(report())!.review.approvals.length, 1);
+  w.head = first; await go(180); assert.match(report(), /1 of 2 pieces approved/);
+  const bad = world(); git(bad.w.c.repo, ["read-tree", bad.w.c.base]); git(bad.w.c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(bad.w.c.repo, ["hash-object", "-w", "--stdin"], '{"careful":["("]}').trim()},tranche.json`]);
+  bad.w.base = git(bad.w.c.repo, ["commit-tree", git(bad.w.c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); await bad.go(0); assert.match(bad.report(), /own rules weren't used\. tranche\.json can't be used: "\(" isn't a valid pattern/);
+  assert.ok(push);
 });
