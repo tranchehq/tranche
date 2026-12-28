@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import ts from "typescript";
 import { factsFor } from "./check.ts";
 import { codeOnly } from "./comments.ts";
+import { isPackageList } from "./packages.ts";
 import { git, latin1, utf8 } from "./git.ts";
 
 /** Something a file loads. No `name` means all of it. `prefix` is a path that's only finished while the program runs. */
@@ -234,10 +235,15 @@ export function linker(repo: string, head: string) {
 }
 
 const PROSE = /\.(mdx?|txt|rst|adoc|snap|lock|svg)$|(^|\/)(CHANGELOG|LICENSE)/i;
+/** Settings for tools that check or format code. The files they name are mostly ones to skip. */
+const IGNORES = /(^|\/)(\.?(eslint|prettier|oxfmt|oxlint|stylelint|biome|markdownlint|ruff|flake8|rubocop|golangci)[^/]*|\.[a-z]+ignore|\.gitattributes|CODEOWNERS)$/i;
 /** Which of `others` a file names by path, like a template, a script or a config file. It needs the folder too, unless they share one. */
 export function named(path: string, src: string, others: string[]): string[] {
-  if (PROSE.test(path)) return [];
-  const text = codeOnly(path, src) ?? src, esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (PROSE.test(path) || IGNORES.test(path)) return [];
+  let text = codeOnly(path, src) ?? src;
+  // A package.json lists files it publishes, which isn't using them. Its scripts do run files.
+  if (isPackageList(path)) try { text = JSON.stringify(JSON.parse(src).scripts ?? ""); } catch { return []; }
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return others.filter((o) => {
     const [dir, file] = o.split("/").slice(-2); if (!file || !text.includes(file)) return false;
     return new RegExp(`(^|[^\\w.-])${esc(dir)}/${esc(file)}(?![\\w-]|\\.\\w)`).test(text) || (posix.dirname(o) === posix.dirname(path) && new RegExp(`(["'\`])(\\./|/)?${esc(file)}\\1`).test(text));

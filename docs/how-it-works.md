@@ -32,7 +32,7 @@ Once you've approved pieces or asked for changes, the next report keeps the same
 - **Needs changes**: you asked for changes, and the piece is still the same.
 - **Not reviewed yet**
 
-Edits that only came from merging or rebasing onto the base branch aren't listed as new lines. If they're right next to the PR's own edits, the piece is marked **Check again**.
+Edits that only came from merging or rebasing onto the base branch are left out, and the report says how many lines and where. They're shown when they share a name with new lines nearby, so you never see half an edit. If they're right next to the PR's own edits, the piece is marked **Check again**.
 
 When a piece has new lines, Claude writes new advice for it. If that doesn't work, or on GitHub, the old advice stays and is marked as old, because it may describe something already fixed. To put new advice on GitHub, run Tranche on your computer again, then `tranche share`.
 
@@ -113,5 +113,5 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 - A new file, or one unbroken edit, can't be divided between pieces.
 - Splits and review levels can vary between runs.
 - Approvals are saved in `~/.tranche/reviews/` on your computer. To share them with your team, [use Tranche on GitHub](github.md).
-- "Still approved" covers what a piece's files directly import. It looks through index files, `@/` paths, workspace packages and `import()`, but not at what the imported files use in turn. It can't follow links in languages it doesn't read.
+- "Still approved" covers what a piece's files directly import. It looks through index files, `@/` paths, workspace packages and `import()`, but not at what the imported files use in turn. When a package's version changes, code that imports it is marked **Check again**. That works for npm, Python, Go, Rust and Ruby packages, if the package and its import have the same name. It can't follow links in languages it doesn't read.
 - Your own tests don't run unless you pass `--check`.

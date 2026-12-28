@@ -5,6 +5,7 @@ import { sameProgram } from "./check.ts";
 import { git, latin1, utf8, visible } from "./git.ts";
 import { reliesOn } from "./langs.ts";
 import { linker, named } from "./links.ts";
+import { importsMoved, isPackageList, movedPackages } from "./packages.ts";
 import { ADDED, type Piece } from "./plan.ts";
 import { changedLines, DIFF, hunksIn, lines, type Change, type Unit } from "./units.ts";
 
@@ -107,13 +108,14 @@ function around(hunks: Hunk[], file: string[]): { text: string; on: boolean }[] 
   });
 }
 
+type Left = { path: string; lines: number; at: number[] };
 export type Status = {
   /** "waiting" means somebody asked for changes and the piece is still as they saw it. */
   state: "unreviewed" | "approved" | "recheck" | "changed" | "waiting";
   /** Who approved it, or why it needs another look. */
   notes: string[];
-  /** The base branch also changed these files, and those lines were left out of `fresh`. */
-  base?: boolean;
+  /** What the base branch changed in these files that was left out of `fresh`: how many lines, and where. */
+  base?: Left[];
   /** Files shown as they are now, because comparing them with the version that was read would be longer. */
   afresh?: string[];
   /** Changed files this piece relies on, and the pieces that show what changed in them. */
@@ -126,6 +128,9 @@ export type Status = {
   from?: string;
 };
 
+/** Words that say nothing about whether two edits belong together. */
+const COMMON = new Set("const let var function return import from export default class new this self def for while else elif not and None null undefined true false True False async await type interface static public private protected void int string bool func pub mut use impl struct fn end begin try catch except raise throw with pass".split(" "));
+
 /** Paths whose contents differ between two versions of the repository, or null if the old one is gone. */
 function changedPaths(c: Change, old: string): string[] | null {
   if (old === c.head) return [];
@@ -135,7 +140,7 @@ function changedPaths(c: Change, old: string): string[] | null {
 export function statuses(c: Change, pieces: Piece[], contents: Map<string, string | null>, approvals: Mark[]): { pieces: Status[]; gone: string[] } {
   const es = edits(c), ok = new Map(approvals.map((a) => [a.print, a])), since = new Map<string, string[] | null>();
   const follow = linker(c.repo, c.head), code = (ps: Iterable<string>) => [...ps].map((p) => `\`${utf8(p).replace(/[`\n]/g, "")}\``).join(", ");
-  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Set<string>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
+  const isOpen = (u: Unit) => !ok.has(es.get(u.id)!.print), fromBase = new Map<string, Left>(), afresh = new Set<string>(), diffs = new Map<string, Map<string, Hunk[]> | null>();
   const hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, from, to]));
   /** Edits the base branch itself made to a file since the version that was read. Empty if that can't be told. */
   const baseEdits = (path: string, head: string): string[] => {
@@ -146,18 +151,27 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1), open = c.units.filter((u) => u.path === path && isOpen(u));
     if (!last || (!last.whole && seen.filter((a) => a.head === last.head).length !== last.of)) return null;
     try {
-      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last.head), parts = new Map<string, Hunk[]>(open.map((u) => [u.id, []]));
+      const hunks = hunksOf(last.blob, es.get(open[0].id)!.blob), theirs = baseEdits(path, last.head), parts = new Map<string, Hunk[]>(open.map((u) => [u.id, []])), hidden: { h: Hunk; id: string }[] = [];
       if (!hunks.length && last.blob !== es.get(open[0].id)!.blob) return null;
       for (const h of hunks) {
         const count = +(h[4] ?? 1), from = +h[3], to = from + Math.max(0, +(h[4] ?? 1) - 1), gap = (u: Unit) => Math.max(0, u.newStart - to, from - (u.newStart + Math.max(0, u.newCount - 1)));
         // Merging or rebasing brings in edits the PR didn't make. Leave out the ones that match exactly and touch none of the PR's lines.
-        const same = theirs.indexOf(h[6]);
-        if (same >= 0 && !c.units.some((u) => u.path === path && gap(u) === 0)) { theirs.splice(same, 1); fromBase.add(path); continue; }
-        parts.get(open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id)!.push(hunk(h[0], from, count));
+        let same = theirs.indexOf(h[6]);
+        if (same >= 0 && !c.units.some((u) => u.path === path && gap(u) === 0)) theirs.splice(same, 1); else same = -1;
+        const id = open.reduce((a, u) => (gap(u) < gap(a) ? u : a)).id, part = hunk(h[0], from, count);
+        if (same >= 0) hidden.push({ h: part, id }); else parts.get(id)!.push(part);
       }
+      // Half an edit reads like a mistake. Show the base's lines too where they share a name with new lines in the same function.
+      const news = [...parts.values()].flat(), big = news.reduce((a, h) => a + changedLines(h.body), 0) > open.reduce((a, u) => a + u.added + u.removed, 0), names = (h: Hunk) => new Set(h.body.split("\n").filter((l) => /^[-+]/.test(l)).flatMap((l) => l.match(/[A-Za-z_$][\w$]{2,}/g) ?? []).filter((w) => !COMMON.has(w)));
+      const where = (h: Hunk) => h.head.replace(/^@@.*?@@/, "").trim(), out: Left = { path, lines: 0, at: [] };
+      for (const { h, id } of hidden) {
+        const mine = names(h), near = news.some((n) => (Math.abs(n.first - h.first) < 30 || (where(n) && where(n) === where(h))) && [...names(n)].some((w) => mine.has(w)));
+        if (near && !big) parts.get(id)!.push(h); else { out.lines += changedLines(h.body); out.at.push(h.first + (h.count ? 1 : 0)); }
+      }
+      for (const hs of parts.values()) hs.sort((a, b) => a.first - b.first);
+      if (out.lines) fromBase.set(path, out);
       // When a push throws out much of what was read, the edits that are left can be quicker to read than what changed.
-      const differs = [...parts.values()].flat().reduce((a, h) => a + changedLines(h.body), 0);
-      if (differs > open.reduce((a, u) => a + u.added + u.removed, 0)) { afresh.add(path); return null; }
+      if (big) { afresh.add(path); return null; }
       return parts;
     } catch { return null; }
   };
@@ -189,9 +203,9 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     const asks = (got.some((a) => a.asks !== undefined) ? got : read.filter((a) => a.when === read.at(-1)!.when)).filter((a) => a.asks !== undefined);
     const asked = asks.length ? { asked: { by: [...new Set(asks.map((a) => a.by))].join(", "), said: [...new Set(asks.map((a) => a.asks!))].filter(Boolean) } } : {};
     if (got.length < us.length) {
-      const unread = fresh(us.filter(isOpen)), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].some((x) => fromBase.has(x));
-      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, base, afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
-      return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
+      const unread = fresh(us.filter(isOpen)), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].flatMap((x) => fromBase.get(x) ?? []);
+      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, ...(base.length ? { base } : {}), afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
+      return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base.length ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
     }
     // The edits are identical. Now see whether code they rely on moved underneath them.
     const mine = new Set(us.map((u) => u.path)), moved = new Set<string>();
@@ -207,9 +221,15 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     for (const path of mine) for (const hit of [...reliesOn(path, others, contents), ...named(path, contents.get(path) ?? "", others)]) used.add(hit);
     // A change to nothing but comments or layout can't affect the code that uses it.
     for (const path of used) if (heads.every((head) => sameProgram(path, text(head, path), text(c.head, path)))) used.delete(path);
+    // A package list, like package.json, matters to the code that imports a package whose version moved.
+    const packs = new Map<string, Set<string>>();
+    for (const list of others) if (isPackageList(list)) for (const head of heads) {
+      const names = movedPackages(list, text(head, list), text(c.head, list)); if (!names.length) continue;
+      for (const path of mine) for (const n of importsMoved(path, contents.get(path) ?? "", list, names)) packs.set(n, (packs.get(n) ?? new Set()).add(list));
+    }
     const name = (x: string) => { const via = links.used.get(x); return code([x]) + (via ? ` (through ${code([via])})` : ""); };
-    const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${[...used].map(name).join(", ")}, which changed`] : []), ...(used.size ? [] : links.unsure.map((x) => `${x}, so Tranche can't tell if what it needs changed`))];
-    const because = [...own, ...used];
+    const notes = [...(own.length ? [`other parts of ${code(own)} changed`] : []), ...(used.size ? [`it uses ${[...used].map(name).join(", ")}, which changed`] : []), ...(packs.size ? [`it imports ${code(packs.keys())}, whose version changed`] : []), ...(used.size || packs.size ? [] : links.unsure.map((x) => `${x}, so Tranche can't tell if what it needs changed`))];
+    const because = [...new Set([...own, ...used, ...[...packs.values()].flatMap((x) => [...x])])];
     if (asks.length) return { state: "waiting", notes, fresh: [], because, ...asked };
     const over = [...new Set(got.map((a) => a.over).filter(Boolean))];
     return notes.length ? { state: "recheck", notes, fresh: [], because } : { state: "approved", notes: [...by, ...(over.length ? [`even though ${over.join(", ")} had asked for changes`] : [])], fresh: [] };
@@ -235,7 +255,7 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   const news = s.fresh.filter((f) => f.lines || f.unit.kind !== "edit"), listed = news.length ? news : s.fresh;
   const text = listed.map((f, i) => (f.on && listed[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length > max;
   const fence = "`".repeat(Math.max(3, ...(text.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1)));
-  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base ? ["Edits that only came from the base branch are left out.", ""] : []),
+  return [`🔁 **Changed since ${s.asked ? `${who} asked for changes` : "it was approved"}: ${count(unread(s))} to read**`, "", ...said, ...(s.base?.length ? [`Left out, because they only came from the base branch: ${s.base.map((b) => `${count(b.lines)} in \`${utf8(b.path).replace(/[`\n]/g, "")}\` (near line ${b.at.slice(0, 6).join(", ")}${b.at.length > 6 ? " and more" : ""})`).join("; ")}.`, ""] : []),
     ...(s.afresh?.length ? [`A lot of what was read in ${s.afresh.map((x) => `\`${utf8(x).replace(/[`\n]/g, "")}\``).join(", ")} has been changed or taken out, so this shows what the PR does there now.`, ""] : []),
     ...(cut ? [`⚠️ **${max ? "This isn't all of it" : "The new lines don't fit here"}.** ${rest}`, ""] : []), ...(max ? [fence + "diff", ...text.slice(0, max), fence, ""] : [])];
 }

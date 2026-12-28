@@ -38,6 +38,8 @@ It runs on macOS, Linux and Windows. Windows support is new, so please [report a
 npm install -g tranche-cli
 ```
 
+To try it without installing anything, use the [demo](https://tranchehq.github.io/demo.html).
+
 **1. Split a PR**
 
 ```sh

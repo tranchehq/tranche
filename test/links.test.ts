@@ -78,6 +78,8 @@ test("a file named by its path counts as used, in any language", () => {
   assert.ok(uses("snap/build.yaml", "command: snap/launch\n", "snap/launch")); assert.ok(uses("a/x.rb", `load "helper.data"`, "a/helper.data"));
   assert.ok(!uses("app/Make.php", "<?php\n$this->path('/stubs/view.stub');", "app/stubs/view.inline.stub")); assert.ok(!uses("a.sh", "run stubs/view.stub.bak", "stubs/view.stub"), "a longer name is another file");
   assert.ok(!uses("a/x.rb", `load "helper.data"`, "b/helper.data"), "same name in another folder"); assert.ok(!uses("docs/a.md", "see src/a.go", "src/a.go"), "documents only mention it");
+  assert.ok(!uses("eslint.config.js", `export default [{ ignores: ["src/data.js"] }];`, "src/data.js"), "a linter only skips it");
+  assert.ok(uses("package.json", `{ "scripts": { "x": "node scripts/x.js" } }`, "scripts/x.js")); assert.ok(!uses("package.json", `{ "exports": "./src/index.js" }`, "src/index.js"), "publishing isn't using");
   assert.ok(!uses("a.go", "package a\n// see src/b.go\n", "src/b.go"), "comments only mention it");
 });
 
