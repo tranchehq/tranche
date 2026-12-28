@@ -26,15 +26,16 @@ export function blobs(repo: string, ids: string[]): Map<string, string | null> {
 }
 
 /** The files in one version of the repository. Links and submodules are only listed in `modes`, since they have no code of their own. */
-export function version(repo: string, head: string) {
+export function version(repo: string, head: string, /** Contents already read, by blob. Versions of one repository can share it. */ seen = new Map<string, string | null>()) {
   let ids: Map<string, string> | undefined; const modes = new Map<string, string>(), text = new Map<string, string | null>();
   const tree = () => {
     if (!ids) { ids = new Map(); for (const l of git(repo, ["ls-tree", "-r", "-z", head]).split("\0")) if (l) { const path = l.slice(l.indexOf("\t") + 1), [mode, , id] = l.split(/[ \t]/); modes.set(path, mode); if (mode.startsWith("100")) ids.set(path, id); } }
     return ids;
   };
   const ready = (paths: string[]) => {
-    const need = [...new Set(paths)].filter((p) => !text.has(p)), got = blobs(repo, need.flatMap((p) => tree().get(p) ?? []));
-    for (const p of need) text.set(p, got.get(tree().get(p) ?? "") ?? null);
+    const need = [...new Set(paths)].filter((p) => !text.has(p));
+    for (const [id, s] of blobs(repo, need.flatMap((p) => { const id = tree().get(p); return id && !seen.has(id) ? [id] : []; }))) seen.set(id, s);
+    for (const p of need) text.set(p, seen.get(tree().get(p) ?? "") ?? null);
   };
-  return { files: () => [...tree().keys()], text: (p: string) => { if (!text.has(p)) ready([p]); return text.get(p)!; }, ready, mode: (p: string) => { tree(); return modes.get(p); } };
+  return { got: (p: string) => text.has(p), files: () => [...tree().keys()], text: (p: string) => { if (!text.has(p)) ready([p]); return text.get(p)!; }, ready, mode: (p: string) => { tree(); return modes.get(p); } };
 }

@@ -72,6 +72,15 @@ export function approve(r: Review, numbers: number[], by: string, when: string, 
   return { ...r, approvals: [...kept.filter((a) => !whole.has(a.path) || now.has(a.print)), ...fresh.map((e) => (whole.has(e.path) ? { ...e, whole: true } : e))] };
 }
 
+/** Takes back every decision about some pieces, so they count as not reviewed. `found` is the pieces that had one. */
+export function undo(r: Review, numbers: number[]): { review: Review; found: number[] } {
+  const bad = numbers.find((n) => !r.pieces[n - 1]); if (!numbers.length || bad !== undefined) throw new Error(`Choose pieces from 1 to ${r.pieces.length}.`);
+  const ofPiece = (a: Mark, n: number) => a.piece === r.pieces[n - 1].title || r.pieces[n - 1].edits.some((e) => e.print === a.print), found = [...new Set(numbers)].filter((n) => r.approvals.some((a) => ofPiece(a, n)));
+  const out = r.approvals.filter((a) => numbers.some((n) => ofPiece(a, n))), paths = new Set(out.map((a) => a.path));
+  // Without these, no version of the file has been read completely, so nothing can be compared with it.
+  return { found, review: { ...r, approvals: r.approvals.filter((a) => !out.includes(a)).map(({ whole, ...a }) => (whole && !paths.has(a.path) ? { ...a, whole } : a)) } };
+}
+
 export const UNRATED = "Nobody has described or rated these files yet, so read them in full.";
 /** Whether a piece has advice about the code as it is now. */
 export const unadvised = (p: Piece, es: Map<string, Edit>) => outdated(p, es) || p.reason.includes(UNRATED);
@@ -208,8 +217,8 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || mode || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(mode ? { mode: true } : {}), ...(h && shown.get(h)!.on ? { on: true } : {}) };
     });
   };
-  const versions = new Map<string, ReturnType<typeof versionOf> & { relies: ReturnType<typeof finder> }>(), at = (head: string) => {
-    if (!versions.has(head)) { const v = versionOf(c.repo, head); versions.set(head, { ...v, relies: finder(v) }); }
+  const read = new Map<string, string | null>(), versions = new Map<string, ReturnType<typeof versionOf> & { relies: ReturnType<typeof finder> }>(), at = (head: string) => {
+    if (!versions.has(head)) { const v = versionOf(c.repo, head, read); versions.set(head, { ...v, relies: finder(v) }); }
     return versions.get(head)!;
   }, text = (head: string, path: string) => at(head).text(path);
   const out = pieces.map((p): Status => {
@@ -240,7 +249,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       const src = contents.get(path) ?? "", isModule = (o: string) => [c.head, ...heads].some((h) => at(h).mode(o) === "160000");
       // What it uses may only be in the new version, or only in the one that was read.
       for (const hit of [...[c.head, ...heads].flatMap((h) => at(h).relies(path, src, others)), ...named(path, src, others)]) used.add(hit);
-      for (const o of others) if (!used.has(o) && heads.some((h) => implied(path, src, o, text(h, o), text(c.head, o), isModule(o)) || remapped(path, src, o, text(h, o), text(c.head, o)))) used.add(o);
+      for (const o of others) if (!used.has(o) && heads.some((h) => { const texts = () => [text(h, o), text(c.head, o)]; return implied(path, src, o, texts, isModule(o)) || remapped(path, src, o, texts); })) used.add(o);
     }
     // A change to nothing but comments or layout can't affect the code that uses it.
     for (const path of used) if (heads.every((head) => sameProgram(path, text(head, path), text(c.head, path)))) used.delete(path);

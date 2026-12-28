@@ -223,10 +223,10 @@ export function linker(repo: string, head: string) {
 }
 
 /** Whether a tsconfig sends one of a file's imports somewhere else than before. */
-export function remapped(path: string, src: string, config: string, was: string | null, now: string | null): boolean {
+export function remapped(path: string, src: string, config: string, texts: () => (string | null)[]): boolean {
   if (!CODE.test(path) || !/(^|\/)[jt]sconfig[^/]*\.json$/.test(config) || (config.includes("/") && !path.startsWith(posix.dirname(config) + "/"))) return false;
   const read = (t: string | null) => { const o = ts.parseConfigFileTextToJson(config, t ?? "").config?.compilerOptions ?? {}; return { base: JSON.stringify(o.baseUrl), paths: new Map(Object.entries(o.paths ?? {}).map(([k, v]) => [k, JSON.stringify(v)])) }; };
-  const a = read(was), b = read(now), moved = [...new Set([...a.paths.keys(), ...b.paths.keys()])].filter((k) => a.base !== b.base || a.paths.get(k) !== b.paths.get(k));
+  const [a, b] = texts().map(read), moved = [...new Set([...a.paths.keys(), ...b.paths.keys()])].filter((k) => a.base !== b.base || a.paths.get(k) !== b.paths.get(k));
   return jsLinks(path, utf8(src)).uses.some((u) => !/^\.\.?(\/|$)/.test(u.mod) && moved.some((k) => { const [x, y] = k.split("*"); return k !== "*" && (y === undefined ? u.mod === k : u.mod.startsWith(x) && u.mod.endsWith(y)); }));
 }
 

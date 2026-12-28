@@ -11,7 +11,7 @@ import { git, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith, readWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
-import { approve, load, save, snapshot, type Review } from "./review.ts";
+import { approve, load, save, snapshot, undo, type Review } from "./review.ts";
 import type { Config } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { hub, look } from "./watch.ts";
@@ -22,6 +22,7 @@ tranche main..my-branch          a local branch, compared with main
 tranche show <github PR link> <piece number>       the code in one piece
 tranche approve <github PR link> <piece numbers>
 tranche changes <github PR link> <piece numbers>   ask for changes, so the next push shows only what's new
+tranche undo <github PR link> <piece numbers>      take back an approval or a request for changes
 tranche fix <github PR link>     a message for your AI about the pieces you sent back. With --run, Claude makes the fix
 tranche share <github PR link>   comment the split on the PR, so your team can approve it there
 For a local branch, use main..my-branch in place of the link, or --repo <path> --base <ref> --head <branch> from another folder.
@@ -39,7 +40,9 @@ tranche where                    which AI your code is sent to, and what was sen
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
 Only share and watch post anything to GitHub.`;
-const COMMANDS = ["show", "approve", "changes", "fix", "share", "watch", "where"];
+const COMMANDS = ["show", "approve", "changes", "undo", "fix", "share", "watch", "where"];
+/** The commands that are about a review that was already started. */
+const ON_REVIEW = ["show", "approve", "changes", "undo", "fix"];
 /** One slip apart: a letter missing, added, wrong or swapped with the next. */
 const close = (a: string, b: string) => {
   let i = 0, j = 0; while (i < a.length && a[i] === b[i]) i++; while (j < Math.min(a.length, b.length) - i && a.at(-1 - j) === b.at(-1 - j)) j++;
@@ -114,7 +117,7 @@ async function watch(repo: string, minLines: number, to: Choice, deep: boolean) 
 async function main() {
   const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, deep: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
   // main..my-branch, in the repository this is run from.
-  const at = ["approve", "changes", "show", "fix"].includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
+  const at = ON_REVIEW.includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
   if (range && !v.repo) {
     try { v.repo = git(".", ["rev-parse", "--show-toplevel"]).trim(); } catch { throw new Error("run this inside the repository that has the branch."); }
     [, v.base, v.head] = range;
@@ -124,9 +127,13 @@ async function main() {
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
   const to = choose(v.ai);
   if (positionals[0] === "where") return console.log(where(to));
-  if (["approve", "changes", "show", "fix"].includes(positionals[0])) {
+  if (v.repo) try { git(v.repo, ["rev-parse", "--git-dir"]); } catch { throw new Error(existsSync(v.repo) ? `${v.repo} isn't a Git repository.` : `there's no folder at ${v.repo}. Check the path after --repo.`); }
+  if (ON_REVIEW.includes(positionals[0])) {
     const doing = positionals[0];
-    const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).flatMap((n) => n.split(",").filter(Boolean)).map(Number);
+    const link = v.repo ? undefined : positionals[1], numbers = positionals.slice(link ? 2 : 1).flatMap((n) => n.split(",").filter(Boolean)).flatMap((n) => {
+      const [, a, b] = n.match(/^(\d{1,3})(?:-(\d{1,3}))?$/) ?? []; if (!a || (b && +b < +a)) throw new Error(`"${n}" isn't a piece number. Write them like this: tranche ${doing} ${link ?? range?.[0] ?? "..."} 1 3, or 1-3 for all from 1 to 3.`);
+      return Array.from({ length: +(b ?? a) - +a + 1 }, (_, i) => +a + i);
+    });
     if (!link && !(v.repo && v.head)) throw new Error(`which pull request? For example: tranche ${doing} https://github.com/owner/repo/pull/123${doing === "fix" ? "" : " 1"}`);
     const file = reviewFile(link ? prKey(link) : localKey(v.repo!, v.head!)), saved = load(file);
     const where = link ? repoFor(link) : v.repo!, again = link ?? (range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --base <branch> --head ${quote(v.head!)}`);
@@ -149,6 +156,10 @@ async function main() {
     }
     let by = "you"; try { by = execFileSync(tool("git")[0], ["config", "user.name"]).toString().trim() || by; } catch { /* no name set */ }
     if (v.fix && doing === "changes" && !v.note?.trim()) throw new Error("say what's wrong, using --note.");
+    if (doing === "undo") {
+      const { review, found } = undo(saved, numbers); save(file, review);
+      return console.log(found.length ? `Took back what was decided about ${found.map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")}. ${found.length > 1 ? "They count" : "It counts"} as not reviewed now.` : "Nothing was decided about that yet, so there's nothing to take back.");
+    }
     const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined);
     save(file, marked);
     // The mark is for the version that was read, so say so if there's a newer one.
@@ -179,6 +190,11 @@ async function main() {
     const title = utf8(git(v.repo!, ["log", "--reverse", "--first-parent", "--format=%s", `${base}..${head}`]).split("\n")[0]) || v.head!;
     return { repo: v.repo!, base, head, title, label: `${name}-${head.slice(0, 8)}`, from: range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --head ${quote(v.head!)}`, replaces: new RegExp(`^tranche/${name.replaceAll(".", "\\.")}-[0-9a-f]{8}/\\d+$`) };
   })();
+  if (!positionals[0]) try {
+    // Only commits are reviewed. Someone who just edited a file would otherwise think their edit had been looked at.
+    const on = git(v.repo!, ["symbolic-ref", "-q", "--short", "HEAD"]).trim(), n = on === v.head!.replace(/^refs\/heads\//, "") || v.head === "HEAD" ? git(v.repo!, ["status", "--porcelain", "-z", "--no-renames"]).split("\0").filter(Boolean).length : 0;
+    if (n) log(`⚠️ ${n} file${n === 1 ? " has" : "s have"} edits that aren't committed, so they're not part of this review. Commit them first to include them`);
+  } catch { /* no branch is checked out, or there are no files here */ }
   const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
   const cfgPath = join(process.cwd(), "tranche.json");
   const cfg: Config = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};

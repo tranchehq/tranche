@@ -4,7 +4,7 @@ import { codeOnly } from "./comments.ts";
 import { langOf, namesFor, reliesOn, type Names } from "./langs.ts";
 
 /** One version of the repository. `text` is null for a file that isn't in it. */
-export type Version = { files: () => string[]; text: (path: string) => string | null; /** Gets many at once, so `text` is quick. */ ready: (paths: string[]) => void };
+export type Version = { files: () => string[]; text: (path: string) => string | null; /** Gets many at once, so `text` is quick. */ ready: (paths: string[]) => void; /** Whether `text` already has this one. */ got?: (path: string) => boolean };
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const dirOf = (p: string) => (posix.dirname(p) === "." ? "" : posix.dirname(p));
@@ -30,8 +30,8 @@ export function finder(v: Version) {
   };
   const go = (path: string, n: Names, src: string, o: string, on: Names): boolean | undefined => {
     const same = dirOf(o) === dirOf(path), pkg = goPackage(o), all = said(n), methods = on.defs.some((d) => d.member && all.has(d.name));
-    if (same) return methods || undefined;
-    if (o.endsWith("_test.go")) return false;
+    if (o.endsWith("_test.go") && !(same && path.endsWith("_test.go"))) return false;
+    if (same) return undefined;
     if (!pkg) return undefined;
     const imps = n.imports.filter((i) => i.from === pkg); if (!imps.length) return false;
     return methods || imps.some((i) => i.name === "_" || outer(on).some((d) => n.uses.some((u) => u.name === d && (i.name === "." ? !u.via : u.via === i.name || u.via === on.pkg))));
@@ -52,8 +52,8 @@ export function finder(v: Version) {
 
   const stem = (p: string) => posix.basename(p).replace(/\.\w+$/, "");
   /** A header says what there is, and the file of the same name does it. */
-  const cpp = (_path: string, n: Names, _src: string, o: string, on: Names): boolean | undefined => {
-    if (!/\.(c|cc|cpp|cxx)$/.test(o) || !n.files.some((f) => stem(f) === stem(o))) return undefined;
+  const cpp = (path: string, n: Names, _src: string, o: string, on: Names): boolean | undefined => {
+    const head = on.files.find((f) => stem(f) === stem(o)); if (!/\.(c|cc|cpp|cxx)$/.test(o) || !/\.(c|cc|cpp|cxx)$/.test(path) || !head || !n.files.some((f) => posix.basename(f) === posix.basename(head))) return undefined;
     const all = said(n), made = [...(v.text(o) ?? "").matchAll(/::\s*~?(\w+)\s*\(/g)].map((m) => m[1]); return [...made, ...on.defs.map((d) => d.name)].some((d) => all.has(d)) || undefined;
   };
 
@@ -71,10 +71,19 @@ export function finder(v: Version) {
     return new Map(lists.flatMap((f): [string, string][] => { const t = v.text(f) ?? "", name = (t.match(/^\[lib\][^[]*?^name\s*=\s*"([^"]+)"/m) ?? t.match(/^\[package\][^[]*?^name\s*=\s*"([^"]+)"/m))?.[1]; return name ? [[name.replaceAll("-", "_"), posix.join(dirOf(f), "src")]] : []; }));
   });
   const rustFiles = memo((_) => { const m = new Map<string, string[]>(); for (const f of v.files()) if (f.endsWith(".rs")) { const p = place(f), k = [p.root, ...p.mod].join("\0"); m.set(k, [...(m.get(k) ?? []), f]); } return m; });
+  /** The names a file has of its own, without the modules it only points at. */
+  const definedIn = memo((path) => { const n = names(path, v.text(path)); return new Set([...(n?.defs ?? []).filter((d) => !n!.files.includes(d.name)).map((d) => d.name), ...macros(path)]); });
+  const macros = memo((path) => [...plainOf(path).matchAll(/macro_rules!\s*(\w+)/g)].map((m) => m[1]));
   type Imported = { path: string[]; as: string };
-  const plain = memo((path) => { const s = v.text(path); return s === null ? "" : (codeOnly(path, s, true) ?? s).replaceAll("\0", "\n"); });
+  // Which files a path leads through is only known on the way, and getting them one at a time is slow. So a file that isn't here yet is noted
+  // and skipped, all of the noted ones are fetched together, and the search starts again. Each round gets one step further.
+  let missing = new Set<string>();
+  const near = (path: string) => { if (v.got && !v.got(path)) { missing.add(path); return null; } return v.text(path); };
+  const plain = (path: string) => { near(path); return missing.has(path) ? "" : plainOf(path); };
+  const plainOf = memo((path) => { const s = v.text(path); return s === null ? "" : (codeOnly(path, s, true) ?? s).replaceAll("\0", "\n"); });
   /** Every `use` in a file. A path that ends in `*` takes in all of a module. */
-  const imported = memo((path): Imported[] => {
+  const imported = (path: string): Imported[] => { near(path); return missing.has(path) ? [] : importedOf(path); };
+  const importedOf = memo((path): Imported[] => {
     const out: Imported[] = [];
     const split = (s: string) => { const parts: string[] = []; let depth = 0, from = 0; for (let i = 0; i <= s.length; i++) { if (s[i] === "{") depth++; else if (s[i] === "}") depth--; else if (i === s.length || (s[i] === "," && !depth)) { parts.push(s.slice(from, i)); from = i + 1; } } return parts.map((x) => x.trim()).filter(Boolean); };
     const go = (s: string, lead: string[]): void => {
@@ -106,8 +115,8 @@ export function finder(v: Version) {
       // Nothing below the crate's own file matches a path that doesn't say where it starts, so it's from outside.
       const files = rustFiles("").get([root, ...mod.slice(0, k)].join("\0")) ?? [], next = mod[k]; if (!files.length) continue;
       for (const f of files) {
-        const n = names(f, v.text(f)); if (!n) continue;
-        const defined = new Set([...n.defs.filter((d) => !n.files.includes(d.name)).map((d) => d.name), ...[...plain(f).matchAll(/macro_rules!\s*(\w+)/g)].map((m) => m[1])]);
+        near(f); if (missing.has(f)) continue;
+        const defined = definedIn(f);
         if (next === undefined) { found = true; out.add(f); continue; }
         const names_ = next === "*" ? [...wanted] : [next];
         if (names_.some((x) => defined.has(x))) { found = true; out.add(f); }
@@ -119,20 +128,21 @@ export function finder(v: Version) {
     }
     return found ? out : null;
   };
-  const rustUses = memo((path): { to: Set<string>; lost: Set<string> } => {
+  const rustUses = memo((path) => { for (let round = 0; ; round++) { missing = new Set(); const found = followed(path); if (!missing.size) return found; if (round > 12) v.got = undefined; else v.ready([...missing]); } });
+  const followed = (path: string): { to: Set<string>; lost: Set<string> } => {
     const n = names(path, v.text(path))!, wanted = said(n), to = new Set<string>(), lost = new Set<string>(), text = plain(path);
     for (const m of text.matchAll(/\b(\w+)!/g)) wanted.add(m[1]);
     const paths = [...imported(path).map((i) => i.path), ...[...text.replace(/(?<!\w)use\s+[^;]+;/g, "").matchAll(/(?<![\w:])[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+/g)].map((m) => m[0].split("::"))];
     for (const p of paths) { const got = lead(path, p, wanted); if (got) got.forEach((f) => to.add(f)); else lost.add(p.at(-1)!); }
     return { to, lost };
-  });
+  };
   const rust = (path: string, n: Names, _src: string, o: string, on: Names): boolean | undefined => {
     const { to, lost } = rustUses(path), all = said(n); if (to.has(o)) return true;
     const mine = place(path).root, there = place(o).root, crate = [...crates("")].find(([, r]) => r === there)?.[0], near = mine === there || (!!crate && new RegExp(`\\b${esc(crate)}\\b`).test(plain(path)));
     if (!near) return n.files.length ? undefined : false;
     // Methods can be added to a type in any file, and macros work without a path.
     if (on.defs.some((d) => d.member && d.owner && (all.has(d.owner) || n.imports.some((i) => i.name === d.owner)) && all.has(d.name))) return true;
-    if ([...plain(o).matchAll(/macro_rules!\s*(\w+)/g)].some((m) => new RegExp(`\\b${esc(m[1])}!`).test(plain(path)))) return true;
+    if (macros(o).some((m) => new RegExp(`\\b${esc(m)}!`).test(plain(path)))) return true;
     return outer(on).some((d) => lost.has(d)) || n.files.length ? undefined : false;
   };
 
@@ -159,22 +169,22 @@ function embeds(path: string, src: string, o: string): boolean {
 const bare = (s: string | null) => (s ?? "").replace(/#.*$/gm, "").replace(/^\s*(from\s+[\w.]+\s+import\s*(\([^)]*\)|.*)|import\s.*)$/gm, "").replace(/^__(all|version)__\s*[+=:][^[(\n]*(\[[^\]]*\]|\([^)]*\)|.*)/gm, "").replace(/\s+/g, "");
 const JS = /\.([mc]?[jt]sx?|vue|svelte|astro)$/;
 
-/** Files that reach others without being named in an import: test fixtures, package fronts, mocks, templates and the like. */
-export function implied(path: string, src: string, o: string, was: string | null, now: string | null, isModule: boolean): boolean {
+/** Files that reach others without being named in an import: test fixtures, package fronts, mocks, templates and the like. `texts` gives the old and new text, and is only called when the name fits. */
+export function implied(path: string, src: string, o: string, texts: () => (string | null)[], isModule: boolean): boolean {
   const base = posix.basename(o), dir = dirOf(o), inside = !dir || path.startsWith(dir + "/"), word = (w: string) => new RegExp(`\\b${esc(w)}\\b`).test(src);
   // A submodule is a folder here, and its files are used by path.
   if (isModule) return new RegExp(`(^|[^\\w-])${esc(base)}[/.:"'\`]`).test(src);
   if (path.endsWith(".go") && embeds(path, src, o)) return true;
   if (path.endsWith(".py")) {
-    if (base === "conftest.py" && inside && /(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/.test(path)) return [was, now].some((t) => /autouse|def pytest_/.test(t ?? "") || [...(t ?? "").matchAll(/def\s+(\w+)/g)].some((m) => word(m[1])));
-    if (base === "__init__.py" && dir && bare(was) !== bare(now)) return path.startsWith(dir + "/") || new RegExp(`^\\s*(from|import)\\s+([\\w.]+\\.)?${esc(posix.basename(dir))}\\.`, "m").test(src);
+    if (base === "conftest.py" && inside && /(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/.test(path)) return texts().some((t) => /autouse|def pytest_/.test(t ?? "") || [...(t ?? "").matchAll(/def\s+(\w+)/g)].some((m) => word(m[1])));
+    if (base === "__init__.py" && dir && (path.startsWith(dir + "/") || new RegExp(`^\\s*(from|import)\\s+([\\w.]+\\.)?${esc(posix.basename(dir))}\\.`, "m").test(src))) return new Set(texts().map(bare)).size > 1;
   }
   if (JS.test(path)) {
     if (o === posix.join(posix.dirname(path), "__snapshots__", posix.basename(path) + ".snap")) return true;
     const mock = o.match(/^(.*?\/)?__mocks__\/(.+?)\.[mc]?[jt]sx?$/), quoted = [...src.matchAll(/["'`]([^"'`\n]+)["'`]/g)].map((m) => m[1]);
     if (mock && (/\bmock\(/.test(src) || !mock[1]) && quoted.some((q) => q === mock[2] || (/^\.\.?\//.test(q) && posix.join(posix.dirname(path), q).replace(JS, "") === (mock[1] ?? "") + mock[2]))) return true;
     // Types that are simply there for every file, without an import.
-    if (/\.d\.[mc]?ts$/.test(o) && /\.([mc]?tsx?|vue|svelte|astro)$/.test(path)) return [was, now].some((t) => !!t && !/^(import|export)\b/m.test(t) && [...t.matchAll(/^\s*(?:declare\s+)?(?:const|let|var|function|class|interface|type|enum|namespace)\s+(\w+)/gm)].some((m) => word(m[1])));
+    if (/\.d\.[mc]?ts$/.test(o) && /\.([mc]?tsx?|vue|svelte|astro)$/.test(path)) return texts().some((t) => !!t && !/^(import|export)\b/m.test(t) && [...t.matchAll(/^\s*(?:declare\s+)?(?:const|let|var|function|class|interface|type|enum|namespace)\s+(\w+)/gm)].some((m) => word(m[1])));
   }
   // Web frameworks find a template by its path below a folder with a fixed name.
   const view = o.match(/(?:^|\/)(?:templates|views)\/(.+)$/)?.[1];

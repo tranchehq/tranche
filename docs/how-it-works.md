@@ -26,19 +26,19 @@ In a small test on 7 AI-written PRs with 171 bugs their authors fixed later, it 
 
 Once you've approved pieces or asked for changes, the next report keeps the same pieces and marks each one. Code works out the marks, not Claude:
 
-- **Still approved**: the edits, the lines around them, the rest of those files, and any files they directly rely on are all unchanged.
+- **Still approved**: the edits, the lines around them, the rest of those files, and any files they directly rely on are all unchanged. If Tranche can't follow what a file uses, because it doesn't read that language, it says so here.
 - **Check again**: the edits are the same, but one of those files changed.
 - **Changed**: shows only what differs from the version you last read, whether you approved it or asked for changes.
 - **Needs changes**: you asked for changes, and the piece is still the same.
 - **Not reviewed yet**
 
-Edits that only came from merging or rebasing onto the base branch are left out, and the report says how many lines and where. They're shown when they share a name with new lines nearby, so you never see half an edit. If they're right next to the PR's own edits, the piece is marked **Check again**.
+Edits that only came from merging or rebasing onto the base branch are left out, and the report says how many lines and where. Ones that share a name with new lines nearby are shown too, in a block of their own marked as coming from the base branch. They don't count as lines to read. If they're right next to the PR's own edits, the piece is marked **Check again**.
 
 When a piece has new lines, Claude writes new advice for it. If that doesn't work, or on GitHub, the old advice stays and is marked as old, because it may describe something already fixed. To put new advice on GitHub, run Tranche on your computer again, then `tranche share`.
 
 Reports on your computer show every new line. GitHub limits how long a comment can be, so a very big push may be cut short there. The report says so and links to the rest.
 
-A decision covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split with fresh advice, and keeps your decisions. To undo an approval, run `tranche changes` on that piece.
+A decision covers the version in the last report, not anything pushed since. `--replan` asks Claude for a new split with fresh advice, and keeps your decisions. `tranche undo <link or branch> 2` takes back what you decided about piece 2, so it counts as not reviewed again.
 
 ## Sending a piece back
 
@@ -113,5 +113,5 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 - A new file, or one unbroken edit, can't be divided between pieces.
 - Splits and review levels can vary between runs.
 - Approvals are saved in `~/.tranche/reviews/` on your computer. To share them with your team, [use Tranche on GitHub](github.md).
-- "Still approved" covers what a piece's files directly import. It looks through index files, `@/` paths, workspace packages and `import()`, but not at what the imported files use in turn. When a package's version changes, code that imports it is marked **Check again**. That works for npm, Python, Go, Rust and Ruby packages, if the package and its import have the same name. It can't follow links in languages it doesn't read.
+- "Still approved" covers what a piece's files directly import. It looks through index files, `@/` paths, workspace packages and `import()`, but not at what the imported files use in turn. When a package's version changes, code that imports it is marked **Check again**. That works for npm, Python, Go, Rust, Ruby, Java, C# and PHP packages, if the package and its import have similar names. It doesn't notice settings that change how code runs, like environment variables or how strict TypeScript is. It can't follow links in languages it doesn't read, such as Kotlin, Swift or shell, and says so.
 - Your own tests don't run unless you pass `--check`.

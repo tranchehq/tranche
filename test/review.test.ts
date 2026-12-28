@@ -4,6 +4,7 @@ import { codeName, git } from "../src/git.ts";
 import type { Piece } from "../src/plan.ts";
 import { approve, describe, edits, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
 import { buildStep, readChange, type Change } from "../src/units.ts";
+import { prepare } from "../src/langs.ts";
 import { change, type Files } from "./helper.ts";
 
 const body = (n: string) => Array.from({ length: 30 }, (_, i) => `${n}${i} = ${i}\n`);
@@ -194,4 +195,12 @@ test("a file that only became runnable says so, and odd file names are shown who
   const s = now(readChange(c.repo, c.base, head), r).all[0], text = describe(s).join("\n");
   assert.equal(s.state, "changed"); assert.match(text, /no new lines, but what kind of file it is/); assert.match(text, /from 100644 to 100755, so now it can be run as a program/);
   assert.equal(codeName("a`b.ts"), "`` a`b.ts ``"); assert.equal(codeName("a.ts"), "`a.ts`");
+});
+
+test("something the base branch changed counts in every language, and unreadable ones say so", async () => {
+  await prepare(["a.go"]);
+  const mine: Files = { "a/a.go": "package a\n\nimport \"e.co/m/u\"\n\nfunc A() int { return u.U() }\n", "a.kt": "fun a() = 1\n" }, u = (n: number) => ({ "go.mod": "module e.co/m\n", "u/u.go": `package u\n\nfunc U() int { return ${n} }\n` });
+  const c = change({ ...START, ...u(1) }, mine), r = approve(snapshot(c, byFile(c)), [1, 2], "Sam", T(1)), after = push(c, { ...mine, "a.py": null, "b.py": null, "use.py": null }, u(2)), s = now(after, r);
+  assert.equal(s.state["a/a.go"], "recheck"); assert.match(s.all[Object.keys(s.state).indexOf("a/a.go")].notes.join(), /it uses `u\/u\.go`/);
+  const kt = describe(s.all.find((x) => x.state === "approved")!)[0]; assert.match(kt, /Tranche can't follow what `a\.kt` uses, so that wasn't checked/); assert.doesNotMatch(kt, /directly uses/);
 });

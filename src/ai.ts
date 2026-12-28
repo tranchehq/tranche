@@ -4,7 +4,7 @@ import { request as http } from "node:http";
 import { request as https } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isHere, ollamaUrl, record, type Choice } from "./choice.ts";
+import { CLAUDE_MODEL, isHere, ollamaUrl, record, type Choice } from "./choice.ts";
 import { withInput } from "./git.ts";
 import { tool } from "./tools.ts";
 
@@ -48,7 +48,7 @@ const run = (cmd: string, args: string[], prompt: string) => new Promise<{ out: 
 });
 
 async function claude({ model }: Choice, prompt: string, schema: Schema): Promise<unknown> {
-  const { out, err } = await run("claude", ["-p", "--model", model || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(schema)], prompt);
+  const { out, err } = await run("claude", ["-p", "--model", model || CLAUDE_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(schema)], prompt);
   try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output) throw new Error(r.result); return mentions(r.structured_output); }
   catch (e) { throw new Error(`Claude gave no usable answer: ${(e as Error).message} ${err.slice(0, 300)}`); }
 }
