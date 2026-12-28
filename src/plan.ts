@@ -198,15 +198,21 @@ export async function makePlan(c: Change, title: string, ask: Ask, log: (s: stri
 /** The title of a piece for files that came after the split. */
 export const ADDED = "Added since this PR was split";
 
+/** Decisions are remembered by a piece's title, so no two pieces can share one. */
+function apart(pieces: Piece[]): Piece[] {
+  const used = new Set<string>();
+  return pieces.map((p) => { let title = p.title; for (let n = 2; used.has(title); n++) title = `${p.title} (${n})`; used.add(title); return title === p.title ? p : { ...p, title }; });
+}
+
 /** Folds whatever still breaks into the piece that fixes it. */
 export function settle(c: Change, pieces: Piece[], attempts: number, bad = newProblems(c, buildSteps(c, pieces))): Plan {
   let merged = 0;
   for (let i = bad.findIndex((b) => b.length); i >= 0 && i < pieces.length - 1; i = bad.findIndex((b) => b.length)) {
     const [a, b] = [pieces[i], pieces[i + 1]], rank = ["low", "medium", "high"];
     const risk = rank[Math.max(rank.indexOf(a.risk), rank.indexOf(b.risk))];
-    const named = [a, b].filter((p) => p.title !== ADDED), from = named.length ? named : [a];
+    const named = [a, b].filter((p) => !p.title.startsWith(ADDED)), from = named.length ? named : [a];
     pieces = pieces.toSpliced(i, 2, { title: from.map((p) => p.title).join(" + "), purpose: from.map((p) => p.purpose).join(" "), risk, reason: `${a.reason} ${b.reason}`, units: [...a.units, ...b.units], ...(a.about || b.about ? { about: "joined" } : {}), ...(a.read || b.read ? { bugs: [...(a.bugs ?? []), ...(b.bugs ?? [])], read: "joined" } : {}) });
     merged++; bad = newProblems(c, buildSteps(c, pieces));
   }
-  return { pieces, steps: buildSteps(c, pieces), merged, attempts };
+  return { pieces: apart(pieces), steps: buildSteps(c, pieces), merged, attempts };
 }

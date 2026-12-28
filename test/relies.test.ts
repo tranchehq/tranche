@@ -64,3 +64,21 @@ test("a huge merge reads only the files that look related, and says so", () => {
   const find = finder({ files: () => others, ready: (ps) => read.push(...ps), text: (p) => (p.startsWith("z/") ? "package z;\nclass Z {}\n" : "package x.u;\npublic class User_Name {}\n") });
   assert.deepEqual(find("x/a/A.java", src, others), ["x/u/User_Name.java"]); assert.deepEqual(read, ["x/u/User_Name.java"]); assert.ok(tooMany("x/a/A.java", others)); assert.ok(!tooMany("x/a/A.java", others.slice(5))); assert.ok(!tooMany("a.ts", others));
 });
+
+test("methods and types are followed when nothing imports them by name", () => {
+  const go = { "s/server.go": "package s\n\ntype Server struct{ store *Store }\n" }, handle = (call: string) => ({ "s/handle.go": `package s\n\nfunc (s *Server) Handle(x int) bool {\n\treturn ${call}\n}\n` });
+  const check = { "s/check.go": "package s\n\nfunc (s *Server) validate(x int) bool { return true }\n" }, store = { "s/store.go": "package s\n\ntype Store struct{}\n\nfunc (s *Store) Save(x int) bool { return true }\n" };
+  yes("Go, the same type", { ...handle("s.validate(x)"), ...check, ...go }); yes("Go, through a field", { ...handle("s.store.Save(x)"), ...store, ...go }); no("Go, two types have it", { ...handle("s.other.Save(x)"), ...store, "s/more.go": "package s\n\nfunc (m *More) Save() {}\n", ...go }); no("Go, not called", { ...handle("true"), ...check, ...go });
+  yes("C# partial", { "B.cs": "partial class A { bool Go() => Ok(); }\n", "A.cs": "partial class A { bool Ok() => true; }\n" }); no("C# partial, not used", { "B.cs": "partial class A { bool Go() => true; }\n", "A.cs": "partial class A { bool Ok() => true; }\n" });
+  yes("C++, another file name", { "m.cpp": `#include "s.h"\nvoid r(S& s) { s.go(); }\n`, "s_go.cpp": `#include "s.h"\nvoid S::go() {}\n` });
+  const mail = { "M.php": "<?php\nnamespace App\\Services;\nclass Mailer {}\n" }, php = (body: string) => ({ "U.php": `<?php\nnamespace App\\Web;\n${body}\n`, ...mail });
+  yes("PHP in full", php("new \\App\\Services\\Mailer();")); yes("PHP, an imported namespace", php("use App\\Services;\nnew Services\\Mailer();")); no("PHP, another namespace", php("new \\Other\\Mailer();"));
+  yes("Java, a name somebody made up", { "a/A.java": "package a;\nclass A { int f(R r) { return r.find().chargeCard(); } }\n", "b/B.java": "package b;\npublic class B { public int chargeCard() { return 1; } }\n" });
+});
+
+test("paths to other folders are followed", () => {
+  const hit = (path: string, src: string, o: string) => assert.deepEqual(named(path, src, [o]), [o], `${path} uses ${o}`), miss = (path: string, src: string, o: string) => assert.deepEqual(named(path, src, [o]), [], `${path} doesn't use ${o}`);
+  hit("src/lib.rs", `const S: &str = include_str!("../schema.sql");`, "schema.sql"); hit("app/web/i.php", "require __DIR__ . '/../config.php';", "app/config.php"); hit("app/web/i.php", "require dirname(__DIR__) . '/config.php';", "app/config.php"); hit("lib/s/a.c", `#include "../t.inc"`, "lib/t.inc");
+  hit("s/x/a.css", `@import "../base.css";`, "s/base.css"); hit("s/a.scss", "@use 'vars';", "s/_vars.scss"); hit("p/a/tsconfig.json", `{"extends":"../../tsconfig.base"}`, "tsconfig.base.json"); hit("api/main.yaml", "$ref: './pet.yaml#/Pet'", "api/pet.yaml"); hit("compose.yml", "    env_file: app.env\n", "app.env"); hit("app/u.py", `open(os.path.join(d, "data", "r.json"))`, "app/data/r.json");
+  miss("src/a/lib.rs", `include_str!("../schema.sql")`, "schema.sql"); miss("s/a.scss", "@use 'vars';", "s/_other.scss"); miss("compose.yml", "    # about app.env\n", "app.env");
+});

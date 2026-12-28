@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { spent } from "./ai.ts";
 import { choose, where, type Choice } from "./choice.ts";
 import { main as actionMain, planComment } from "./action.ts";
-import { git, utf8, visible, withInput } from "./git.ts";
+import { git, latin1, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith, readWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
@@ -123,6 +123,8 @@ async function main() {
     [, v.base, v.head] = range;
     positionals.splice(at, 1);
   }
+  // HEAD is whichever branch is checked out, and each branch has a review of its own.
+  if (v.repo && v.head === "HEAD") try { v.head = git(v.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).trim(); } catch { /* no branch is checked out */ }
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
   const to = choose(v.ai);
@@ -135,6 +137,8 @@ async function main() {
       return Array.from({ length: +(b ?? a) - +a + 1 }, (_, i) => +a + i);
     });
     if (!link && !(v.repo && v.head)) throw new Error(`which pull request? For example: tranche ${doing} https://github.com/owner/repo/pull/123${doing === "fix" ? "" : " 1"}`);
+    if (v.note !== undefined && doing !== "changes") throw new Error(`--note only works when you ask for changes, so nothing was saved. To send it back: tranche changes ${link ?? range?.[0] ?? "..."} ${numbers[0] ?? 1} --note "..."`);
+    if (v.fix && doing !== "changes") throw new Error(`--fix only works when you ask for changes, so nothing was saved.${doing === "fix" ? " To have Claude make the fix, use --run." : ""}`);
     const file = reviewFile(link ? prKey(link) : localKey(v.repo!, v.head!)), saved = load(file);
     const where = link ? repoFor(link) : v.repo!, again = link ?? (range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --base <branch> --head ${quote(v.head!)}`);
     const name = (link ? parsePr(link).slice(2).join("-") : v.head!).replace(/[^\w-]+/g, "-");
@@ -145,13 +149,18 @@ async function main() {
     const title = saved.title ?? link ?? v.head!;
     if (doing === "fix") {
       if (v.run) return fix(where, saved, link, name, title, numbers, to, again);
-      console.log(fixMessage(title, sentBack(where, saved, numbers).sent));
+      console.log(visible(fixMessage(title, sentBack(where, saved, numbers).sent)));
       return log(`give that to the AI that wrote the code. Or have Claude make the fix: tranche fix ${again} --run`);
     }
     if (doing === "show") {
       const n = numbers[0], commit = saved.commits?.[n - 1];
       if (numbers.length !== 1 || !commit) throw new Error(saved.commits ? `Choose one piece from 1 to ${saved.commits.length}.` : "Make the report again first, then try this.");
-      process.exitCode = spawnSync(tool("git")[0], ["-C", link ? repoFor(link) : v.repo!, "diff", `${commit}^`, commit], { stdio: "inherit" }).status ?? 1;
+      // Escape codes in the code itself could repaint the terminal, so they're shown as symbols.
+      const color = process.stdout.isTTY && !process.env.NO_COLOR, paint = (l: string) => (/^(\+\+\+|---|diff |index )/.test(l) ? `\x1b[1m${l}\x1b[m` : l[0] === "+" ? `\x1b[32m${l}\x1b[m` : l[0] === "-" ? `\x1b[31m${l}\x1b[m` : l.startsWith("@@") ? `\x1b[36m${l}\x1b[m` : l);
+      const code = visible(utf8(git(where, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${commit}^`, commit]))), shown = color ? code.split("\n").map(paint).join("\n") : code;
+      if (!process.stdout.isTTY) return void process.stdout.write(shown);
+      const id = git(where, ["hash-object", "-w", "--stdin"], latin1(shown)).trim();
+      process.exitCode = spawnSync(tool("git")[0], ["-C", where, "-p", "cat-file", "blob", id], { stdio: "inherit" }).status ?? 1;
       return;
     }
     let by = "you"; try { by = execFileSync(tool("git")[0], ["config", "user.name"]).toString().trim() || by; } catch { /* no name set */ }

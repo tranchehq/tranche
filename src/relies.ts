@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { codeOnly } from "./comments.ts";
 
-import { langOf, namesFor, reliesOn, type Names } from "./langs.ts";
+import { distinct, langOf, namesFor, reliesOn, type Names } from "./langs.ts";
 
 /** One version of the repository. `text` is null for a file that isn't in it. */
 export type Version = { files: () => string[]; text: (path: string) => string | null; /** Gets many at once, so `text` is quick. */ ready: (paths: string[]) => void; /** Whether `text` already has this one. */ got?: (path: string) => boolean };
@@ -32,10 +32,24 @@ export function finder(v: Version) {
     const vendored = dirOf(path).match(/(?:^|\/)vendor\/(.+)$/)?.[1]; if (vendored) return vendored;
     const at = above(path, "go.mod"), mod = at === undefined ? undefined : module(at); return mod && posix.join(mod, under(dirOf(path), at!));
   };
+  /** The methods a Go file has, as type and name. */
+  const goMethods = memo((path) => [...(v.text(path) ?? "").matchAll(/^func\s*\(\s*(?:\w+\s+)?\*?\s*(\w+)(?:\[[^\]]*\])?\s*\)\s*(\w+)/gm)].map((m) => ({ type: m[1], name: m[2] })));
+  /** Which types of a Go package have a method, by its name. */
+  const goOwners = memo((dir) => {
+    const files = v.files().filter((f) => f.endsWith(".go") && dirOf(f) === dir), out = new Map<string, Set<string>>(); v.ready(files);
+    for (const f of files) for (const m of goMethods(f)) out.set(m.name, (out.get(m.name) ?? new Set()).add(m.type));
+    return out;
+  });
+  /** Methods that types from the standard library have too, so a call says little about whose it is. */
+  const STD = new Set("String Error Close Read Write Len Less Swap Lock Unlock Get Set Add Done Wait Unwrap Is As Next Scan Name Reset Flush Start Stop Run Do Value Type Format Header Body Context Err Key Index Int Bool Bytes Print Printf Println Copy Seek Load Store Delete Range Push Pop Equal Before After Sub Unix".split(" "));
   const go = (path: string, n: Names, src: string, o: string, on: Names): boolean | undefined => {
     const same = dirOf(o) === dirOf(path), pkg = goPackage(o), all = said(n), methods = on.defs.some((d) => d.member && all.has(d.name));
     if (o.endsWith("_test.go") && !(same && path.endsWith("_test.go"))) return false;
-    if (same) return undefined;
+    if (same) {
+      const called = new Set([...src.matchAll(/\.(\w+)\s*\(/g)].map((m) => m[1]));
+      // `s.store.Save(x)` doesn't say whose Save it is. If one type in the package has it, that's the one.
+      return goMethods(o).some((m) => called.has(m.name) && (all.has(m.type) ? !STD.has(m.name) || new RegExp(`func\\s*\\(\\s*(\\w+)\\s+\\*?${esc(m.type)}\\b[\\s\\S]*?\\b\\1\\.${esc(m.name)}\\(`).test(src) : !STD.has(m.name) && goOwners(dirOf(o)).get(m.name)?.size === 1)) || undefined;
+    }
     if (!pkg) return undefined;
     const imps = n.imports.filter((i) => i.from === pkg); if (!imps.length) return false;
     return methods || imps.some((i) => i.name === "_" || outer(on).some((d) => n.uses.some((u) => u.name === d && (i.name === "." ? !u.via : u.via === i.name || u.via === on.pkg))));
@@ -51,14 +65,27 @@ export function finder(v: Version) {
   const cs = (_path: string, n: Names, src: string, o: string, on: Names): boolean | undefined => {
     const added = [...(v.text(o) ?? "").matchAll(/\b(\w+)\s*(?:<[^<>()]*>)?\s*\(\s*this\s/g)].map((m) => m[1]), all = said(n);
     if (added.some((m) => all.has(m))) return true;
+    // One class can be spread over several files.
+    const spread = (s: string) => new Set([...s.matchAll(/\bpartial\s+(?:record\s+)?(?:class|struct|interface|record)\s+(\w+)/g)].map((m) => m[1])), mine = spread(src);
+    if (mine.size && [...spread(v.text(o) ?? "")].some((t) => mine.has(t)) && on.defs.some((d) => d.member && all.has(d.name))) return true;
     return [...src.matchAll(/^\s*(?:global\s+)?using\s+static\s+([\w.]+)/gm)].some((m) => outer(on).includes(m[1].split(".").at(-1)!)) || undefined;
   };
 
   const stem = (p: string) => posix.basename(p).replace(/\.\w+$/, "");
   /** A header says what there is, and the file of the same name does it. */
   const cpp = (path: string, n: Names, _src: string, o: string, on: Names): boolean | undefined => {
+    const source = /\.(c|cc|cpp|cxx)$/, all_ = said(n), shares = on.files.some((f) => n.files.some((g) => posix.basename(f) === posix.basename(g)));
+    // `void S::go() {` can be in a file with any name.
+    if (source.test(o) && source.test(path) && shares && [...(v.text(o) ?? "").matchAll(/^[^\n;=(]*?\b(\w+)(?:<[^\n>]*>)?::~?(\w+)\s*\([^;]*?\{/gm)].some((m) => all_.has(m[1]) && all_.has(m[2]))) return true;
     const head = on.files.find((f) => stem(f) === stem(o)); if (!/\.(c|cc|cpp|cxx)$/.test(o) || !/\.(c|cc|cpp|cxx)$/.test(path) || !head || !n.files.some((f) => posix.basename(f) === posix.basename(head))) return undefined;
     const all = said(n), made = [...(v.text(o) ?? "").matchAll(/::\s*~?(\w+)\s*\(/g)].map((m) => m[1]); return [...made, ...on.defs.map((d) => d.name)].some((d) => all.has(d)) || undefined;
+  };
+
+  /** `new \\App\\Services\\Mailer()`, in full or from the current namespace or an imported one. */
+  const php = (_path: string, n: Names, src: string, _o: string, on: Names): boolean | undefined => {
+    const slashed = (s: string) => esc(s.replaceAll(".", "\\"));
+    const ways = (d: string) => { const full = on.pkg ? `${on.pkg}.${d}` : d; return [full, ...(n.pkg && full.startsWith(n.pkg + ".") ? [full.slice(n.pkg.length + 1)] : []), ...n.imports.filter((i) => full.startsWith(i.from + ".")).map((i) => i.name + full.slice(i.from.length))]; };
+    return outer(on).some((d) => ways(d).some((w) => new RegExp(`(?<![\\w\\\\])\\\\?${slashed(w)}\\b`).test(src) && (w.includes(".") || src.includes("\\" + d)))) || undefined;
   };
 
   // Rust: which module a file is, and which file a path like `crate::a::b` ends up in.
@@ -150,7 +177,8 @@ export function finder(v: Version) {
     return outer(on).some((d) => lost.has(d)) || n.files.length ? undefined : false;
   };
 
-  const RULES: Record<string, ((path: string, n: Names, src: string, o: string, on: Names) => boolean | undefined) | undefined> = { go, java, cs, cpp, rust };
+  const NAMED = new Set(["java", "cs", "php", "rb"]);
+  const RULES: Record<string, ((path: string, n: Names, src: string, o: string, on: Names) => boolean | undefined) | undefined> = { go, java, cs, cpp, php, rust };
   /** What the file `path` with the text `src` relies on, out of the changed files `others`. */
   return (path: string, src: string, others: string[]): string[] => {
     const lang = langOf(path); if (!lang) return [];
@@ -161,7 +189,12 @@ export function finder(v: Version) {
     v.ready(pool);
     const guess = new Set(reliesOn(path, pool, new Map([[path, src], ...pool.map((o): [string, string | null] => [o, v.text(o)])]))), rule = RULES[lang], n = names(path, src);
     // A rule that knows for sure wins over matching by name alone.
-    return pool.filter((o) => { const on = rule && n && names(o, v.text(o)); return (on ? rule(path, n, src, o, on) : undefined) ?? guess.has(o); });
+    // A method name somebody made up, like `chargeCard`, is enough to tell even when nothing names the type it's on.
+    const called = NAMED.has(lang) ? new Set([...src.matchAll(/(?:\.|->|&\.)\s*(\w+)/g)].map((m) => m[1]).filter(distinct)) : new Set<string>();
+    return pool.filter((o) => {
+      const on = n && names(o, v.text(o)), known = on && rule ? rule(path, n, src, o, on) : undefined;
+      return known || (known ?? guess.has(o)) || (!!on && on.defs.some((d) => d.member && called.has(d.name)));
+    });
   };
 }
 

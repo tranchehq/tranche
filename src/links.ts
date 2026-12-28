@@ -27,10 +27,17 @@ function jsLinks(path: string, src: string): Links {
     const start = text(arg) ?? (arg && ts.isTemplateExpression(arg) ? arg.head.text : "");
     return start.includes("/") ? [{ mod: start, name: null, prefix: true }] : undefined;
   };
+  const held = new Map<string, string[]>();
+  /** The names an object is made of, as in `{ get, put: save }`. */
+  const inside = (e?: ts.Expression): string[] => {
+    while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e))) e = e.expression;
+    return !e || !ts.isObjectLiteralExpression(e) ? [] : e.properties.flatMap((x) => (ts.isShorthandPropertyAssignment(x) ? [x.name.text] : ts.isSpreadAssignment(x) && ts.isIdentifier(x.expression) ? [x.expression.text] : ts.isPropertyAssignment(x) ? (ts.isIdentifier(x.initializer) ? [x.initializer.text] : inside(x.initializer)) : []));
+  };
   const walk = (n: ts.Node, shown: string | null | undefined): void => {
     if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isImportEqualsDeclaration(n)) return top(n);
-    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
-    if (ts.isExportAssignment(n)) { if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) { const o = inside(n.initializer); if (o.length) held.set(n.name.text, o); }
+    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); if (ts.isIdentifier(d.name)) for (const x of inside(d.initializer)) sent.push([d.name.text, x]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
+    if (ts.isExportAssignment(n)) { for (const x of inside(n.expression)) sent.push([n.isExportEquals ? "" : "default", x]); if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
     if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer) && ts.isIdentifier(n.initializer.expression) && n.initializer.expression.text === "require") {
       const mod = text(n.initializer.arguments[0]);
       if (mod !== undefined) for (const b of ts.isIdentifier(n.name) ? [{ name: n.name, was: null }] : n.name.elements.flatMap((e) => (ts.isBindingElement(e) && ts.isIdentifier(e.name) ? [{ name: e.name, was: e.propertyName && ts.isIdentifier(e.propertyName) ? e.propertyName.text : e.name.text }] : []))) local.set(b.name.text, { mod, name: b.was });
@@ -74,7 +81,7 @@ function jsLinks(path: string, src: string): Links {
   };
   try { ts.forEachChild(sf, (n) => walk(n, undefined)); } catch (e) { if (!(e instanceof RangeError)) throw e; out.unsure = "is nested too deeply to read"; }
   // `import { a } from "./a"; export { a }` hands it on too.
-  for (const [as, name] of sent) { const u = local.get(name); if (u) out.passes.push({ ...u, as: as || null }); }
+  for (const [as, name] of sent) for (const x of [name, ...(held.get(name) ?? [])]) { const u = local.get(x); if (u) out.passes.push({ ...u, as: as || null }); }
   return out;
 }
 
@@ -86,7 +93,7 @@ const add = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const at = m.get(k); if (at)
 /** Finds which of the changed files another file relies on, directly or through files that only pass things along, like an index file. */
 export function linker(repo: string, head: string) {
   const text = new Map<string, string | null>(), known = new Map<string, Links>();
-  let files: string[] | undefined, here = new Map<string, string>(), configs: Config[] = [], packages: Package[] = [], outside = new Set<string>();
+  let files: string[] | undefined, links: [string, string][] = [], here = new Map<string, string>(), configs: Config[] = [], packages: Package[] = [], outside = new Set<string>();
   const byKey = new Map<string, string[]>();
 
   const read = (paths: string[]) => {
@@ -96,8 +103,10 @@ export function linker(repo: string, head: string) {
   const keys = (p: string) => { const a = p.replace(/\.(d\.[mc]?ts|[mc]?[jt]sx?|vue|svelte|astro|json)$/, ""), b = a.replace(/\.(ios|android|native|web)$/, ""); return new Set([p, a, b, b.replace(/(^|\/)index$/, "")]); };
   const setUp = () => {
     if (files) return;
-    // Only ordinary files: a link or a submodule has no code of its own.
-    here = new Map(git(repo, ["ls-tree", "-r", "-z", head]).split("\0").flatMap((l): [string, string][] => (l.startsWith("100") ? [[l.slice(l.indexOf("\t") + 1), l.split(/[ \t]/)[2]]] : [])));
+    // Only ordinary files: a link or a submodule has no code of its own. What a link points to is followed below.
+    const all = git(repo, ["ls-tree", "-r", "-z", head]).split("\0"), ends = all.filter((l) => l.startsWith("120000")).map((l) => [l.slice(l.indexOf("\t") + 1), l.split(/[ \t]/)[2]]), to = blobs(repo, ends.map((l) => l[1]));
+    links = ends.flatMap(([p, id]) => { const t = to.get(id); return t && !t.startsWith("/") ? [...keys(p)].map((k): [string, string] => [k, posix.join(posix.dirname(p), t)]) : []; });
+    here = new Map(all.flatMap((l): [string, string][] => (l.startsWith("100") ? [[l.slice(l.indexOf("\t") + 1), l.split(/[ \t]/)[2]]] : [])));
     files = [...here.keys()];
     for (const p of files) for (const k of keys(p)) add(byKey, k, p);
     const own = files.filter((p) => !/(^|\/)node_modules\//.test(p)), cfg = own.filter((p) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(p)), pkg = own.filter((p) => /(^|\/)package\.json$/.test(p));
@@ -156,7 +165,11 @@ export function linker(repo: string, head: string) {
     return { at: same, sure: same.length > 0 || !ALIAS.test(m) };
   };
   let extra: string[] = [], extraKeys = new Map<string, string[]>();
-  const find = (t: string) => { const k = t.replace(/\/$/, "").replace(/^\.$/, ""), ks = new Set([k, k.replace(JS, "")]); return [...new Set([...ks].flatMap((x) => [...(byKey.get(x) ?? []), ...(extraKeys.get(x) ?? [])]))]; };
+  const find = (t: string, depth = 0): string[] => {
+    const k = t.replace(/\/$/, "").replace(/^\.$/, ""), ks = new Set([k, k.replace(JS, "")]);
+    const linked = depth > 4 ? [] : links.flatMap(([l, to]) => (ks.has(l) || k.startsWith(l + "/") ? find(ks.has(l) ? to : posix.join(to, k.slice(l.length + 1)), depth + 1) : []));
+    return [...new Set([...[...ks].flatMap((x) => [...(byKey.get(x) ?? []), ...(extraKeys.get(x) ?? [])]), ...linked])];
+  };
 
   const stem = (p: string) => p.replace(/\.pyi?$/, "").replace(/(^|\/)__init__$/, "");
   let pys = new Map<string, string[]>(), changed = new Set<string>();
@@ -201,7 +214,7 @@ export function linker(repo: string, head: string) {
         if (file.endsWith(".py")) to = python(file, use);
         else {
           const at = places(file, use.mod);
-          to = use.prefix ? others.filter((o) => at.at.some((t) => o.startsWith(t))) : at.at.flatMap(find);
+          to = use.prefix ? others.filter((o) => at.at.some((t) => o.startsWith(t))) : at.at.flatMap((t) => find(t));
           if (!at.sure && !use.soft && (!at.within || others.some((o) => CODE.test(o) && o.startsWith(at.within ? at.within + "/" : "")))) say(file, `uses \`${clean(use.mod)}\`, which couldn't be traced to a file`);
         }
         for (const t of to) {
@@ -241,10 +254,24 @@ export function named(path: string, src: string, others: string[]): string[] {
   // A package.json lists files it publishes, which isn't using them. Its scripts do run files.
   if (isPackageList(path)) try { text = JSON.stringify(JSON.parse(src).scripts ?? ""); } catch { return []; }
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const here = posix.dirname(path), sheets = /\.(s[ac]ss|less|css)$/.test(path) ? [...text.matchAll(/@(?:use|forward|import)\s+(?:\([^)]*\)\s*)?(?:url\(\s*)?["']([^"'\n]+)["']/g)].map((m) => m[1]) : [];
+  const wide = /(^|\/)[jt]sconfig[^/]*\.json$/.test(path) ? [...text.matchAll(/"(\.\.?\/[^"\n]+)"/g)].map((m) => posix.join(here, m[1]) + ".json") : [];
   return others.filter((o) => {
+    // Sass leaves out the ending and the underscore a file's name starts with.
+    if (sheets.length && /\.(s[ac]ss|less|css)$/.test(o)) {
+      const short = (p: string) => p.replace(/\.(s[ac]ss|less|css)$/, "").replace(/(^|\/)_([^/]+)$/, "$1$2").replace(/\/index$/, "");
+      if (sheets.some((s) => short(o) === short(posix.join(here, s)) || (!s.startsWith(".") && short(o).endsWith("/" + short(s))))) return true;
+    }
+    if (wide.includes(o)) return true;
     // A workflow uses a local action by naming its folder.
     const to = o.replace(/^(\.github\/.+)\/action\.ya?ml$/, "$1"), file = posix.basename(to), dir = posix.basename(posix.dirname(to)); if (!text.includes(file)) return false;
     if (dir !== "." && dir && new RegExp(`(^|[^\\w.-])${esc(dir)}/${esc(file)}(?![\\w-]|\\.\\w)`).test(text)) return true;
+    // A path that starts from this file's folder, like "../config.php", or one put together from parts.
+    const parts = [...text.matchAll(new RegExp(`((?:[\\w.@-]*/)+)${esc(file)}(?![\\w-]|\\.\\w)`, "g"))].map((m) => m[1]);
+    if (parts.some((p) => /(^|\/)\.\.?\//.test(p) && [here, ...(/dirname\(\s*(__DIR__|__FILE__)/.test(text) ? [posix.dirname(here)] : [])].some((d) => posix.join(d, p, file) === to))) return true;
+    if (posix.dirname(to) === posix.dirname(here) && here !== "." && new RegExp(`dirname\\(\\s*__DIR__\\s*\\)\\s*\\.\\s*["']/${esc(file)}["']`).test(text)) return true;
+    if ([...text.matchAll(new RegExp(`["'\`]([\\w.-]+)["'\`]\\s*[,/]\\s*["'\`]${esc(file)}["'\`]`, "g"))].some((m) => m[1] === dir || (m[1] === ".." && posix.dirname(posix.dirname(path)) === posix.dirname(to)))) return true;
+    if (/\.ya?ml$/.test(path) && posix.dirname(o) === here && new RegExp(`(:|^\\s*-)\\s+${esc(file)}\\s*$`, "m").test(text)) return true;
     // In a script or a Dockerfile, a name doesn't need quotes.
     return posix.dirname(o) === posix.dirname(path) && (new RegExp(`(["'\`])(\\./|/)?${esc(file)}\\1`).test(text) || (LOOSE.test(path) && new RegExp(`(^|[\\s="'(/])${esc(file)}(?![\\w-]|\\.\\w)`, "m").test(text)));
   });

@@ -29,7 +29,10 @@ type SavedPiece = Omit<Piece, "units"> & { edits: Edit[] };
 /** `approvals` holds every mark, including requests for changes. `commits` are the pieces as last reported, on this computer. */
 export type Review = { head: string; base?: string; pieces: SavedPiece[]; approvals: Mark[]; commits?: string[]; title?: string };
 
-export const load = (file: string): Review | undefined => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined);
+export const load = (file: string): Review | undefined => {
+  if (!existsSync(file)) return undefined;
+  try { return JSON.parse(readFileSync(file, "utf8")); } catch { throw new Error(`the saved review can't be read: ${file}. Move or delete that file to start this review again.`); }
+};
 export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file + ".new", JSON.stringify(r, null, 1)); renameSync(file + ".new", file); }
 
 /** Fingerprints ignore line numbers, so they survive rebases and edits elsewhere in the file. */
@@ -148,7 +151,7 @@ export type Status = {
   /** Set when too many other files changed to read them all, with how many. */
   many?: number;
   /** Edits nobody has read, with only the lines that differ from the version that was read where there is one. */
-  fresh: { unit: Unit; at: number; text: string; lines: number; /** Carries straight on from the one before it. */ on?: boolean; /** Only the kind of file changed, like its permission to run. */ mode?: boolean }[];
+  fresh: { unit: Unit; at: number; text: string; lines: number; /** Carries straight on from the one before it. */ on?: boolean; /** Only the kind of file changed, like its permission to run. */ mode?: boolean; /** Compared with what was read, and the author changed nothing. */ same?: boolean }[];
   /** The version it was last read in. */
   from?: string;
 };
@@ -266,7 +269,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     return all.map(({ unit, hunks }) => {
       if (!hunks) return { unit, at: Math.max(1, unit.newStart), text: unit.text, lines: unit.added + unit.removed };
       const h = hunks[0], text = hunks.map((x) => shown.get(x)!.text).join(""), mode = h ? "" : modeMove(unit.path);
-      return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || mode || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(mode ? { mode: true } : {}), ...(h && shown.get(h)!.on ? { on: true } : {}) };
+      return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || mode || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(mode ? { mode: true } : h ? {} : { same: true }), ...(h && shown.get(h)!.on ? { on: true } : {}) };
     });
   };
   const read = new Map<string, string | null>(), versions = new Map<string, ReturnType<typeof versionOf> & { relies: ReturnType<typeof finder> }>(), at = (head: string) => {
@@ -283,7 +286,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     if (got.length < us.length) {
       const unread = fresh(us.filter(isOpen)), paths = new Set(unread.map((f) => f.unit.path)), base = [...paths].flatMap((x) => fromBase.get(x) ?? []);
       const ids = new Set(us.map((u) => u.id)), beside = [...paths].flatMap((path) => (besides.get(path) ?? []).filter((x) => ids.has(x.id)).map(({ h }) => ({ path, at: Math.max(1, h.first + (h.count ? 1 : 0)), text: utf8(around([h], lines(c.blob(c.files.find((f) => f.path === path)!.newSha)))[0].text), lines: changedLines(h.body) })));
-      if (unread.some((f) => f.lines || f.unit.kind !== "edit")) return { state: "changed", notes: by, fresh: unread, ...(base.length ? { base } : {}), ...(beside.length ? { beside } : {}), afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
+      if (unread.some((f) => !f.same && (f.lines || f.unit.kind !== "edit"))) return { state: "changed", notes: by, fresh: unread, ...(base.length ? { base } : {}), ...(beside.length ? { beside } : {}), afresh: [...paths].filter((x) => afresh.has(x)), from: (got.length ? got : read).reduce((a, b) => (b.when > a.when ? b : a)).head, ...asked };
       return { state: asks.length ? "waiting" : "recheck", notes: [`the code right around them in ${code(paths)} changed${base.length ? " on the base branch" : ""}`], fresh: [], because: [...paths], ...asked };
     }
     // The edits are identical. Now see whether code they rely on moved underneath them.
@@ -345,11 +348,11 @@ export function describe(s: Status, { max = Infinity, clean = (x: string) => x, 
   const said = s.asked?.said.flatMap((x) => [`> ${clean(x.replace(/\s+/g, " "))}`, ""]) ?? [], who = clean(s.asked?.by ?? "");
   const see = s.see?.length ? ` The new lines are shown in piece${s.see.length > 1 ? "s" : ""} ${s.see.join(", ").replace(/, (\d+)$/, " and $1")}, so check whether they affect this one.` : "";
   if (s.state === "unreviewed") return ["⚪ **Not reviewed yet**", ""];
-  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. ${s.blind?.length ? `Nothing in it changed since. ${cantFollow(s.blind, codeName)}` : s.many ? `Nothing in it changed since. ${s.many} other files did, too many to read them all, so only the ones whose name or folder it mentions were checked.` : "Nothing in it, or in what it directly uses, changed since."}`, ""];
+  if (s.state === "approved") return [`✅ **Still approved** by ${s.notes.join(", ")}. ${s.blind?.length ? `Nothing in it changed since. ${cantFollow(s.blind, codeName)}` : s.many ? `Nothing in it changed since. ${s.many} other files did, too many to read them all, so only the ones whose name or folder it mentions were checked.` : "Nothing in it changed since, or in the files Tranche can see it uses."}`, ""];
   if (s.state === "recheck") return [`🟠 **Check again:** these edits are the same as when they were approved, but ${s.notes.join(" and ")}.${see}`, ""];
   if (s.state === "waiting") return [`🔴 **Needs changes**, asked by ${who}. This piece hasn't changed since${s.notes.length ? `, but ${s.notes.join(" and ")}` : ""}.${see}`, "", ...said];
   // An edit that's the same as before has nothing to show, unless that's all there is.
-  const news = s.fresh.filter((f) => f.lines || f.unit.kind !== "edit"), listed = news.length ? news : s.fresh;
+  const news = s.fresh.filter((f) => !f.same && (f.lines || f.unit.kind !== "edit")), listed = news.length ? news : s.fresh;
   const text = listed.map((f, i) => (f.on && listed[i - 1]?.unit.path === f.unit.path ? "" : `${i ? "\n" : ""}${utf8(f.unit.path)}:${f.at}\n`) + f.text.replace(/\n+$/, "")).join("\n").split("\n").map(visible), cut = text.length > max;
   const mark = (ls: string[]) => "`".repeat(Math.max(3, ...(ls.join("\n").match(/`+/g) ?? []).map((t) => t.length + 1))), fence = mark(text);
   const side = (s.beside ?? []).map((b, i) => `${i ? "\n" : ""}${utf8(b.path)}:${b.at}\n${b.text.replace(/\n+$/, "")}`).join("\n").split("\n").map(visible), room = !cut && text.length + side.length <= max;

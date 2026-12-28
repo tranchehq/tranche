@@ -20,6 +20,8 @@ test("a version change is seen in every kind of package list", () => {
   moved("Gemfile.lock", (v) => `GEM\n  specs:\n    rails (${v})\n      b (= 1)\n`, ["rails"]);
   moved("package.json", (v) => `{"pnpm":{"overrides":{"a>@b/c@^1":"${v}"}},"overrides":{"d":"${v}"}}`, ["d", "@b/c"]);
   moved("package-lock.json", (v) => `{"packages":{"node_modules/a":{"version":"1.0.0","resolved":"git+ssh://git@github.com/x/a.git#${v}"}}}`, ["a"]);
+  moved("pyproject.toml", (v) => `[project]\ndependencies = [\n  "requests (>=${v},<9.0)"\n]\n`, ["requests"]);
+  moved("go.mod", (v) => `module a\n\nrequire github.com/a/b v1.2.3\n\nreplace github.com/a/b v1.2.3 => github.com/fork/b v${v}\n`, ["github.com/a/b"]);
   moved("requirements/base.txt", (v) => `a==${v}\nb @ git+https://github.com/x/b@${v}\n`, ["a", "b"]);
   moved("Pipfile.lock", (v) => `{"default":{"a":{"version":"==${v}"},"b":{"version":"==1"}}}`, ["a"]);
   moved("setup.py", (v) => `setup(install_requires=["a>=${v}", 'b==1'])`, ["a"]); moved("setup.cfg", (v) => `[options]\ninstall_requires =\n  a==${v}\n  b==1\n`, ["a"]);

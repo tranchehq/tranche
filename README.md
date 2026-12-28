@@ -30,7 +30,7 @@ Tranche is an early prototype. Use it [on GitHub with your team](#use-it-with-yo
 
 Nothing is posted to GitHub unless you run `tranche share` or `tranche watch`.
 
-You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code) ([or another AI](#choose-the-ai)), plus Python 3 for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
+You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code) ([or another AI](#choose-the-ai)), plus Python 3.8+ for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
 
 It runs on macOS, Linux and Windows. Windows support is new, so please [report anything odd](https://github.com/tranchehq/tranche/issues).
 
@@ -87,9 +87,9 @@ tranche https://github.com/owner/repo/pull/123
 
 | Mark | What it means |
 | --- | --- |
-| ✅ Still approved | The piece, its files and what they directly import are unchanged, even through index files and `@/` paths |
+| ✅ Still approved | The piece and its files are unchanged, and so are the files Tranche can see they use, even through index files and `@/` paths |
 | 🟠 Check again | The piece is the same, but code connected to it changed, or Tranche couldn't follow one of its links |
-| 🔁 Changed | You only see what differs from the version you last read |
+| 🔁 Changed | You only see what the author changed since the version you last read |
 | 🔴 Needs changes | You asked for changes, and it hasn't changed yet |
 | ⚪ Not reviewed yet | You haven't approved it or asked for changes |
 

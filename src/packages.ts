@@ -7,7 +7,7 @@ const pairs = (t: string, re: RegExp) => [...t.matchAll(re)].map((m): Pair => [m
 const filled = (v: string, vars: Map<string, string>, depth = 0): string => (depth > 5 ? v : v.replace(/\$\{([\w.-]+)\}|\$(\w+)/g, (x, a, b) => { const to = vars.get(a ?? b) ?? vars.get((a ?? b).split(".").at(-1)); return to === undefined ? x : filled(to, vars, depth + 1); }));
 /** `"a>b@^1"` in a list of overrides is about b. */
 const overridden = (o: unknown): Pair[] => Object.entries(o ?? {}).map(([k, v]) => [k.match(/((?:@[^/>@]+\/)?[^/>@]+)(?:@[^>]*)?$/)?.[1] ?? k, JSON.stringify(v)]);
-const inQuotes = (t: string) => [...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*([=<>~!][^"']*)["']/g), ...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*@\s*([^"'\s]+:\/\/[^"']*)["']/g)];
+const inQuotes = (t: string) => [...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*(\(?\s*[=<>~!][^"']*)["']/g), ...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*@\s*([^"'\s]+:\/\/[^"']*)["']/g)];
 const byLine = (t: string) => [...pairs(t, /^\s*([\w.-]+)(?:\[.*?\])?\s*([=<>~!][^#;\n\\]*)/gm), ...pairs(t, /^\s*([\w.-]+)(?:\[.*?\])?\s*@\s*(\S+)/gm)];
 const inTables = (t: string) => pairs(t, /^\[(?:.*\.)?(?:dev-|build-)?dependencies\.["']?([\w-]+)["']?\]\s*\n((?:(?!\[).*\n?)*)/gm);
 const locked = (t: string) => pairs(t, /^name = "([^"]+)"\n(version = "[^"]+"(?:\nsource = [^\n]*(?:git|url)[^\n]*)?)/gm);
@@ -32,7 +32,7 @@ const LISTS: [RegExp, Kind, (text: string) => Pair[]][] = [
   [/^setup\.py$/, "py", inQuotes],
   [/^setup\.cfg$/, "py", byLine],
   [/^(environment|conda)[^/]*\.ya?ml$/, "py", (t) => pairs(t, /^\s*-\s*["']?(?:[\w-]+::)?([\w.-]+)(?:\[.*?\])?\s*([=<>~!@][^#"'\n]*)/gm)],
-  [/^go\.mod$/, "go", (t) => pairs(t, /^\s*(?:require\s+|replace\s+)?([\w.-]+\.[\w-]+\/[^\s]+|[\w.-]+\.[a-z]+)\s+((?:=> .*)|v[^\s]+)/gm)],
+  [/^go\.mod$/, "go", (t) => pairs(t, /^\s*(?:require\s+|replace\s+)?([\w.-]+\.[\w-]+\/[^\s]+|[\w.-]+\.[a-z]+)\s+((?:v\S+\s+)?=> .*|v\S+)/gm)],
   [/^Cargo\.toml$/, "rs", (t) => [...pairs(t, /^([\w-]+)\s*=\s*(["{].*)$/gm), ...inTables(t)]],
   [/^Cargo\.lock$/, "rs", locked],
   [/^(Gemfile|[^/]+\.gemspec)$/, "rb", (t) => pairs(t, /^\s*(?:gem|\w+\.add_(?:runtime_|development_)?dependency)[\s(]+["']([^"']+)["']\s*,?(.*)$/gm)],

@@ -87,7 +87,7 @@ export async function analyze(src: Source, { url, before, reuse, check: check_, 
   const backs = review?.pieces.flatMap((p, i) => (p.state === "changed" && p.asked && p.from ? [i] : [])) ?? [], also = new Set<number>();
   for (const i of backs) {
     let moved: Set<string>; try { moved = new Set(git(c.repo, ["diff", "--name-only", "--no-renames", "-z", review!.pieces[i].from!, c.head]).split("\0")); } catch { continue; }
-    review!.pieces.forEach((p, j) => { if (!p.asked && (p.state === "changed" ? p.fresh.some((f) => moved.has(f.unit.path)) : p.state === "unreviewed" && plan.pieces[j].title === ADDED)) also.add(j + 1); });
+    review!.pieces.forEach((p, j) => { if (!p.asked && (p.state === "changed" ? p.fresh.some((f) => moved.has(f.unit.path)) : p.state === "unreviewed" && plan.pieces[j].title.startsWith(ADDED))) also.add(j + 1); });
   }
 
   const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];

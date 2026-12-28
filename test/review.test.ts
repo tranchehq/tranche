@@ -204,7 +204,7 @@ test("something the base branch changed counts in every language, and unreadable
   const mine: Files = { "a/a.go": "package a\n\nimport \"e.co/m/u\"\n\nfunc A() int { return u.U() }\n", "a.kt": "fun a() = 1\n" }, u = (n: number) => ({ "go.mod": "module e.co/m\n", "u/u.go": `package u\n\nfunc U() int { return ${n} }\n` });
   const c = change({ ...START, ...u(1) }, mine), r = approve(snapshot(c, byFile(c)), [1, 2], "Sam", T(1)), after = push(c, { ...mine, "a.py": null, "b.py": null, "use.py": null }, u(2)), s = now(after, r);
   assert.equal(s.state["a/a.go"], "recheck"); assert.match(s.all[Object.keys(s.state).indexOf("a/a.go")].notes.join(), /it uses `u\/u\.go`/);
-  const kt = describe(s.all.find((x) => x.state === "approved")!)[0]; assert.match(kt, /Tranche can't follow what `a\.kt` uses, so that wasn't checked/); assert.doesNotMatch(kt, /directly uses/);
+  const kt = describe(s.all.find((x) => x.state === "approved")!)[0]; assert.match(kt, /Tranche can't follow what `a\.kt` uses, so that wasn't checked/); assert.doesNotMatch(kt, /can see it uses/);
 });
 
 test("the base branch's edits are told apart without any history, as in a downloaded PR", () => {
@@ -213,4 +213,28 @@ test("the base branch's edits are told apart without any history, as in a downlo
   // `push` makes commits with no parents, so Git can't find where they meet.
   const next = push(c, { "a.py": null, "use.py": null, "b.py": b({ 5: "mine 2\n", ...main }) }, { "a.py": null, "use.py": null, "b.py": b(main) }), s = now(next, r).all[0], text = describe(s).join("\n");
   assert.throws(() => git(c.repo, ["merge-base", c.head, next.base])); assert.equal(unread(s), 2); assert.match(text, /only came from the base branch: 4 lines in `b\.py`/); assert.doesNotMatch(text, /^\+from main/m);
+});
+
+test("a push that undoes or weakens the base branch's change shows it, however it got there", () => {
+  const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join(""), drop = { "a.py": null, "use.py": null };
+  const c = change({ "b.py": b({}) }, { "b.py": b({ 5: "mine\n" }) }), r = approve(snapshot(c, byFile(c)), [1], "Sam", T(1));
+  const after = (main: Record<number, string>, mine: Record<number, string>) => { const s = now(push(c, { ...drop, "b.py": b(mine) }, { ...drop, "b.py": b(main) }), r).all[0]; return { ...s, text: describe(s).join("\n") }; };
+  const undone = after({ 20: "check(user)\n" }, { 5: "mine\n" }); assert.equal(undone.state, "changed"); assert.equal(unread(undone), 2); assert.match(undone.text, /^-check\(user\)\n\+b20 = 20$/m);
+  const some = after({ 12: "safe\n", 20: "check(user)\n" }, { 5: "mine\n", 12: "safe\n" }); assert.match(some.text, /^-check\(user\)$/m); assert.doesNotMatch(some.text, /^[+-]safe/m);
+  const weak = after({ 20: "check(user)\n" }, { 5: "mine\n", 20: "check(None)\n" }); assert.match(weak.text, /^-check\(user\)\n\+check\(None\)$/m);
+  const beside = after({ 6: "check(user)\n" }, { 5: "mine\n" }); assert.match(beside.text, /^-check\(user\)$/m);
+  const kept = after({ 20: "check(user)\n" }, { 5: "mine\n", 20: "check(user)\n" }); assert.equal(kept.state, "recheck"); assert.doesNotMatch(kept.text, /check\(user\)/);
+});
+
+test("an approved edit that's taken out is mentioned, even when its file has other unread edits", () => {
+  const b = (at: Record<number, string>) => body("b").map((l, i) => at[i] ?? l).join(""), c = change({ "b.py": b({}) }, { "b.py": b({ 5: "one\n", 20: "check(user)\n" }) });
+  const pieces = c.units.map((u, i): Piece => ({ title: `P${i}`, purpose: "", risk: "low", reason: "", units: [u.id] })), r = approve(snapshot(c, pieces), [2], "Sam", T(1));
+  assert.deepEqual(now(c, r).gone, []); assert.deepEqual(now(push(c, { "a.py": null, "use.py": null, "b.py": b({ 5: "one\n" }) }, { "a.py": null, "use.py": null }), r).gone, ["b.py"]);
+});
+
+test("a file with an accent in its name, or one the PR marks as binary, is still shown", () => {
+  const c = change({ "src/prüfung.py": "a = 1\nb = 2\n" }, { "src/prüfung.py": "a = 1\nos.system(x)\n" });
+  assert.equal(c.units.length, 1); assert.match(c.units[0].text, /\+os\.system\(x\)/); assert.equal(c.units[0].added, 1);
+  const hide = change({ "a.js": "a\nb\n" }, { "a.js": "a\nevil()\n", ".gitattributes": "a.js -diff\n" });
+  assert.match(hide.units.find((u) => u.path === "a.js")!.text, /\+evil\(\)/);
 });
