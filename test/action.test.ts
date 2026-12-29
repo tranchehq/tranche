@@ -11,7 +11,7 @@ const BOT = { login: "github-actions[bot]", type: "Bot" }, T0 = Date.parse("2026
 /** A pretend GitHub holding one PR, two files, and whatever people comment. */
 function world() {
   const c = change({ "k.txt": "k\n" }, { "a.py": L("a"), "b.py": L("b") });
-  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined, check: false, statuses: [] as any[], twins: [] as any[], broken: false };
+  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined, check: false, statuses: [] as any[], twins: [] as any[], ref: "fix", broken: false };
   const api: Api = async (method, path, body: any) => {
     if (path.endsWith("/permission")) return { permission: { sam: "write", ann: "admin", dev: "write" }[path.split("/").at(-2)!] ?? "read" };
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
@@ -21,11 +21,11 @@ function world() {
     if (method === "PATCH") return void (w.comments.find((x) => path.endsWith(`/${x.id}`)).body = body.body);
     if (method === "POST") return void w.comments.push({ id: 1000 + w.comments.length, node_id: "n", body: body.body, user: BOT, created_at: at(w.clock), updated_at: at(w.clock) });
     if (path.includes("/comments?")) return path.endsWith("page=1") ? w.comments : [];
-    return { state: "open", user: { login: "dev" }, draft: w.draft, additions: 400, deletions: 0, head: { sha: w.head } };
+    return { state: "open", user: { login: "dev" }, draft: w.draft, additions: 400, deletions: 0, head: { sha: w.head, ref: w.ref } };
   };
   const plan = (order = ["u1", "u2"]) => planComment(snapshot(c, order.map((u) => ({ title: `Piece ${u}`, purpose: "p", risk: "low", reason: "r", units: [u] }))));
   const say = (login: string, body: string, s: number, more = {}) => w.comments.push({ id: 1000 + w.comments.length, body, user: { login, type: "User" }, created_at: at(s), updated_at: at(s), ...more });
-  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, minLines: w.minLines, mergeCheck: w.check, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => { if (w.broken) throw new Error("boom"); return { repo: c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }; } }); };
+  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, minLines: w.minLines, mergeCheck: w.check, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => { if (w.broken) throw new Error("boom"); return { repo: w.c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }; } }); };
   const push = (files: Record<string, string>) => {
     git(c.repo, ["read-tree", c.head]);
     for (const [p, s] of Object.entries(files)) git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${p}`]);
@@ -196,7 +196,7 @@ test("the merge check turns green only when every piece is approved, and a push 
 
 test("small PRs pass the merge check by the real line count, and drafts wait", async () => {
   const { w, go, now, push } = checked(); w.minLines = 401;
-  assert.equal(await go(0), "too small to split"); assert.equal(now(), "success: Small enough to review in one go: 400 lines to read"); assert.equal(w.comments.length, 0);
+  assert.equal(await go(0), "too small to split"); assert.equal(now(), "success: Small PR: 400 lines to read"); assert.equal(w.comments.length, 0);
   // GitHub still says 400 lines here.
   push({ "c.py": L("c") }); assert.equal(await go(60), "posted"); assert.match(now(), /^pending: 0 of 3/);
   const d = checked(); d.w.draft = true; assert.equal(await d.go(0), "no plan shared yet"); assert.match(d.now(), /^pending: Waiting until this draft/);
@@ -208,13 +208,17 @@ test("a green merge check can't be borrowed from another PR or outlive a failed 
   w.twins = [twin]; await go(0); assert.match(now(), /^pending: #7 has the same commits/);
   w.twins = [...Array.from({ length: 99 }, () => ({ ...twin, head: { sha: "other" } })), { ...twin, number: 1 }]; await go(1); assert.match(now(), /^success/);
   w.twins.push(twin); await go(2); assert.match(now(), /^pending: #7/);
+  w.twins = []; for (const [ref, want] of [["deadbeef1", /^pending: This branch is named/], ["add-face", /^success/]] as const) { w.ref = ref; await go(3); assert.match(now(), want); }
   w.broken = true; await assert.rejects(go(2), /boom/); assert.match(now(), /^error/); assert.match(w.statuses.at(-2).description, /Reading the latest/); assert.equal(w.statuses.at(-2).state, "pending");
   const off = world(); await off.go(0); off.say("sam", "/tranche approve 1 2", 60); await off.go(61); assert.equal(off.w.statuses.length, 0);
 });
 
 test("what a small PR leaves out of its line count is said", async () => {
   const { go, now, push } = checked(); push({ "a.py": "a = 1\n", "x.wasm": "\0\0", "package-lock.json": "{\n}\n" });
-  await go(0); assert.equal(now(), "success: Small enough to review in one go: 201 lines to read, not counting 2 generated lines and 1 file without text changes");
+  await go(0); assert.equal(now(), "success: Small PR: 201 lines to read, not counting 2 generated lines and 1 file without text changes");
+  const block = Array.from({ length: 30 }, (_, i) => `value_${i} = compute(${i}, "some text")\n`).join(""), bin = (x: string) => Buffer.from("\0" + "abcdefgh\n".repeat(400) + x);
+  const x = checked(), c = change({ "a.py": `one = 1\n${block}`, "b.py": "two = 2\n", "old.bin": bin("1"), "same.bin": bin("same") }, { "a.py": "one = 1\n", "b.py": `two = 2\n${block}`, "old.bin": null, "new.bin": bin("2"), "same.bin": null, "moved.bin": bin("same") });
+  Object.assign(x.w, { c, base: c.base, head: c.head }); await x.go(0); assert.equal(x.now(), "success: Small PR: 0 lines to read, not counting 30 moved lines and 1 file without text changes");
 });
 
 test("approvals are stored in less room when a PR has very many edits, and nothing is lost", async () => {
@@ -231,5 +235,6 @@ test("a PR with very many edits can still be approved, and one with too many say
   const { w, say, go, push, now } = checked(); push({ "a.txt": many(700) }); w.base = w.head; push({ "a.txt": many(700, "y") });
   await go(0); assert.equal(now(), "pending: 0 of 1 piece approved"); say("sam", "/tranche approve 1", 60); await go(61); assert.equal(now(), "success: 1 of 1 piece approved");
   push({ "a.txt": many(700, "y").replace("y0 = 0", "y0 = 1") }); await go(120); assert.equal(now(), "pending: 0 of 1 piece approved"); say("sam", "/tranche approve 1", 180); await go(181); assert.match(now(), /^success/);
+  w.head = w.base; await go(240); assert.equal(now(), "success: This PR changes nothing"); assert.ok(w.comments.every((x) => x.body.length <= 65_000));
   const big = checked(); big.push({ "a.txt": many(1500) }); big.w.base = big.w.head; big.push({ "a.txt": many(1500, "y") }); await assert.rejects(big.go(0), /too many separate edits/); assert.match(big.now(), /^error: This PR has too many separate edits.*smaller PRs/);
 });

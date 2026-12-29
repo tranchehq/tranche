@@ -142,7 +142,9 @@ export async function run(env: Env): Promise<string> {
       // Asking GitHub for a commit's PRs leaves out the ones from forks, so this looks through every open one.
       let twin: any;
       for (let page = 1, more = true; more && !twin; page++) { const got: any[] = await api("GET", `/repos/${repo}/pulls?state=open&per_page=100&page=${page}`); twin = got.find((x) => x.number !== number && x.head?.sha === head); more = got.length === 100; }
-      if (twin) [state, said] = ["pending", `#${twin.number} has the same commits. Close it, then comment /tranche here`];
+      if (twin) [state, said] = ["pending", `#${twin.number} has the same commits. Close it, then edit the title here to check again`];
+      // GitHub may not start a run for these, so nothing would take the green check back later.
+      if (/^[0-9a-f]{7,}$/i.test(pr.head.ref ?? "")) [state, said] = ["pending", "This branch is named like a commit, which GitHub can ignore. Use another branch name"];
     }
     await api("POST", `/repos/${repo}/statuses/${head}`, { state, description: said.slice(0, 140), context: CHECK, target_url: url });
   };
@@ -195,7 +197,8 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   const src = fetch(url), last = Math.max(old?.last ?? 0, ...(changedBy ? comments : todo.map((t) => t.comment)).map((x) => x.id));
   // A PR can end up with no changes, for example when they were merged another way. The decisions are kept in case there are some again.
   if (git(src.repo, ["rev-parse", `${src.base}^{tree}`]) === git(src.repo, ["rev-parse", `${src.head}^{tree}`])) {
-    if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: [pack({ review: review!, by, shown: now().toISOString(), last }), "### Tranche: there's nothing to review", "", ...notes.flatMap((n) => [`> ${n}`, ""]), `As of ${src.head.slice(0, 7)}, this PR changes nothing.`].join("\n") });
+    const kept: State = { review: review!, by, shown: now().toISOString(), last };
+    if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: [pack(kept, pack(kept).length > LIMIT - 5000), "### Tranche: there's nothing to review", "", ...notes.flatMap((n) => [`> ${n}`, ""]), `As of ${src.head.slice(0, 7)}, this PR changes nothing.`].join("\n") });
     await tell("success", "This PR changes nothing", src.head);
     return "nothing to review";
   }
@@ -209,9 +212,10 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   // Lock files and other generated code can make a small change look big.
   const lines = r.rows.reduce((a, x) => a + x.toReview, 0);
   if (!review && !asked && lines < minLines!) {
-    const n = (x: number, one: string, many: string) => `${x} ${x === 1 ? one : many}`, made = r.rows.reduce((a, x) => a + x.generated, 0), blank = new Set(r.c.units.filter((u) => !u.added && !u.removed && u.kind !== "renamed").map((u) => u.path)).size;
-    const more = [...(made ? [n(made, "generated line", "generated lines")] : []), ...(blank ? [n(blank, "file without text changes", "files without text changes")] : [])];
-    await tell("success", `Small enough to review in one go: ${n(lines, "line", "lines")} to read${more.length ? `, not counting ${more.join(" and ")}` : ""}`, src.head);
+    const n = (x: number, one: string, many: string) => `${x} ${x === 1 ? one : many}`, made = r.rows.reduce((a, x) => a + x.generated, 0), moved = r.rows.reduce((a, x) => a + x.moved, 0);
+    const read = new Set(r.c.units.filter((u) => u.added || u.removed).map((u) => u.path)), blank = r.c.files.filter((f) => !read.has(f.path) && (f.oldSha !== f.newSha || f.oldMode !== f.newMode)).length;
+    const more = [...(made ? [n(made, "generated line", "generated lines")] : []), ...(moved ? [n(moved, "moved line", "moved lines")] : []), ...(blank ? [n(blank, "file without text changes", "files without text changes")] : [])];
+    await tell("success", `Small PR: ${n(lines, "line", "lines")} to read${more.length ? `, not counting ${more.join(" and ").replace(/ and (?=.* and )/, ", ")}` : ""}`, src.head);
     return "too small to split";
   }
   const next = snapshot(r.c, r.plan.pieces, r.approvals), key = (x: Review) => JSON.stringify([x.head, x.pieces.map((p) => p.edits.map((e) => e.print))]);
