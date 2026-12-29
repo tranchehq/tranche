@@ -6,7 +6,7 @@ inputs:
     description: Split PRs with at least this many lines to review as soon as they are opened. Without it, Tranche waits until someone shares a split or comments /tranche.
     required: false
   merge-check:
-    description: Set to true to add a check named Tranche that turns green when every piece is approved. Needs min-lines, and "statuses: write" in the workflow. Make the check required in GitHub's settings to block merging.
+    description: Set to true to add a check named Tranche that turns green when every piece is approved. Needs min-lines, and permission to write statuses in the workflow. Make the check required in GitHub's settings to block merging.
     required: false
 runs:
   using: composite
