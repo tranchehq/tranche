@@ -2,7 +2,7 @@ name: Tranche
 
 on:
   pull_request:
-    types: [synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created]
 
@@ -23,3 +23,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./
+        with:
+          # Lower than most projects need, because lines here are long.
+          min-lines: 100

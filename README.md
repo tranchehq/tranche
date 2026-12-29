@@ -98,19 +98,21 @@ tranche https://github.com/owner/repo/pull/123
 
 ## Use it with your team
 
-Split a PR on your computer, then put the plan on GitHub:
+[Add one small file to your repository](docs/github.md). When someone opens a big PR, Tranche comments with the pieces, split by file. Nobody has to install anything.
+
+For an AI's split, with notes on what to check, split the PR on your computer and share it:
 
 ```sh
 tranche share https://github.com/owner/repo/pull/123
 ```
 
-Or let it do that by itself for big PRs you open or are asked to review:
+Or let your computer do that for big PRs you open or are asked to review:
 
 ```sh
 tranche watch owner/repo
 ```
 
-Teammates approve pieces by commenting `/tranche approve 1 3`, or ask for changes with `/tranche changes 2: why`. Tranche updates the plan after every push. There's no server, API key or new account. [Set it up](docs/github.md).
+Teammates approve pieces by commenting `/tranche approve 1 3`, or ask for changes with `/tranche changes 2: why`. Tranche updates the plan after every push. There's no server, API key or new account.
 
 ## Choose the AI
 
