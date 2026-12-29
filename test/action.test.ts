@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pack, parseCommand, planComment, run, safe, unpack, type Api } from "../src/action.ts";
+import { hasPlan, pack, parseCommand, planComment, run, safe, unpack, type Api } from "../src/action.ts";
 import { git } from "../src/git.ts";
 import { approve, snapshot } from "../src/review.ts";
 import { change } from "./helper.ts";
@@ -11,7 +11,7 @@ const BOT = { login: "github-actions[bot]", type: "Bot" }, T0 = Date.parse("2026
 /** A pretend GitHub holding one PR, two files, and whatever people comment. */
 function world() {
   const c = change({ "k.txt": "k\n" }, { "a.py": L("a"), "b.py": L("b") });
-  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any };
+  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined };
   const api: Api = async (method, path, body: any) => {
     if (path.endsWith("/permission")) return { permission: { sam: "write", ann: "admin", dev: "write" }[path.split("/").at(-2)!] ?? "read" };
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
@@ -19,11 +19,11 @@ function world() {
     if (method === "PATCH") return void (w.comments.find((x) => path.endsWith(`/${x.id}`)).body = body.body);
     if (method === "POST") return void w.comments.push({ id: 1000 + w.comments.length, node_id: "n", body: body.body, user: BOT, created_at: at(w.clock), updated_at: at(w.clock) });
     if (path.includes("/comments?")) return path.endsWith("page=1") ? w.comments : [];
-    return { state: "open", user: { login: "dev" } };
+    return { state: "open", user: { login: "dev" }, draft: w.draft, additions: 400, deletions: 0 };
   };
   const plan = (order = ["u1", "u2"]) => planComment(snapshot(c, order.map((u) => ({ title: `Piece ${u}`, purpose: "p", risk: "low", reason: "r", units: [u] }))));
   const say = (login: string, body: string, s: number, more = {}) => w.comments.push({ id: 1000 + w.comments.length, body, user: { login, type: "User" }, created_at: at(s), updated_at: at(s), ...more });
-  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => ({ repo: c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }) }); };
+  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, minLines: w.minLines, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => ({ repo: c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }) }); };
   const push = (files: Record<string, string>) => {
     git(c.repo, ["read-tree", c.head]);
     for (const [p, s] of Object.entries(files)) git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${p}`]);
@@ -88,7 +88,7 @@ test("a comment posted before the latest version was shown can't approve it", as
 
 test("nobody can forge a report, and nothing is posted until someone with access shares a plan", async () => {
   const { w, say, go, plan, report } = world(); await go(0); say("sam", "/tranche approve 1", 60); await go(61);
-  const forged = report(); w.comments.length = 0; say("stranger", forged, 70); say("stranger", plan(), 71); say("sam", "/tranche", 72);
+  const forged = report(); w.comments.length = 0; say("stranger", forged, 70); say("stranger", plan(), 71); say("stranger", "/tranche", 72);
   assert.equal(await go(80), "no plan shared yet"); assert.equal(report(), undefined);
   say("ann", plan(), 90); assert.equal(await go(91), "posted"); assert.match(report(), /review this in 2 pieces/); assert.match(report(), /shared by ann/);
 });
@@ -153,4 +153,28 @@ test("a PR that ends up with no changes keeps its decisions, and a mistake in th
   const bad = world(); git(bad.w.c.repo, ["read-tree", bad.w.c.base]); git(bad.w.c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(bad.w.c.repo, ["hash-object", "-w", "--stdin"], '{"careful":["("]}').trim()},tranche.json`]);
   bad.w.base = git(bad.w.c.repo, ["commit-tree", git(bad.w.c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); await bad.go(0); assert.match(bad.report(), /own rules weren't used\. tranche\.json can't be used: "\(" isn't a valid pattern/);
   assert.ok(push);
+});
+
+test("a big PR is split by itself only where that's switched on, and not while it's a draft or mostly generated", async () => {
+  const { w, go, report } = world(); w.comments.length = 0;
+  assert.equal(await go(0), "no plan shared yet"); w.minLines = 500; assert.equal(await go(1), "no plan shared yet");
+  w.minLines = 300; w.draft = true; assert.equal(await go(2), "no plan shared yet"); w.draft = false;
+  assert.equal(await go(3), "posted"); assert.match(report(), /review this in 2 pieces/); assert.match(report(), /Split by file, without AI/); assert.doesNotMatch(report(), /written by AI|shared by|\*\*Check:/);
+  const lock = change({ x: "" }, { "package-lock.json": "{}\n".repeat(400), "a.txt": "a\n" }); w.comments.length = 0; Object.assign(w, { base: lock.base, head: lock.head }); w.c.repo = lock.repo;
+  assert.equal(await go(4), "too small to split"); assert.equal(report(), undefined);
+});
+
+test("anyone with write access can ask for a split, and nobody else", async () => {
+  const { w, say, go, report } = world(); w.comments.length = 0;
+  say("eve", "/tranche", 1); assert.equal(await go(2), "no plan shared yet"); assert.equal(report(), undefined);
+  say("sam", "/tranche approve 1", 3); assert.equal(await go(4), "no plan shared yet");
+  say("sam", "/tranche", 5); assert.equal(await go(6), "posted"); assert.match(report(), /0 of|review this in 2 pieces/); assert.match(report(), /weren't shown yet/, "an approval from before the pieces were shown doesn't count");
+});
+
+test("a split without AI is made again after a push until someone decides something, and an AI's split can replace it", async () => {
+  const { w, say, go, push, plan, report } = world(); w.comments.length = 0; w.minLines = 300;
+  await go(0); push({ "c.py": L("c") }); assert.equal(await go(20), "updated"); assert.match(report(), /review this in 3 pieces/); assert.doesNotMatch(report(), /Added since/); assert.equal(hasPlan(report(), true), false, "watch may still share an AI's split");
+  say("sam", "/tranche approve 1", 60); await go(61); assert.match(report(), /1 of 3 pieces approved/); assert.equal(hasPlan(report(), true), true);
+  push({ "c.py": L("c"), "d.py": L("d") }); await go(80); assert.match(report(), /1 of 4 pieces approved/); assert.match(report(), /Added since this PR was split/);
+  say("dev", plan(), 90); await go(91); assert.match(report(), /Split shared by dev/); assert.match(report(), /✅ Approved/, "the approval of the same edits is kept");
 });

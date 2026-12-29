@@ -4,10 +4,10 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { codeName, git, utf8 } from "./git.ts";
 import { analyze, BADGE, bugList, fetchPr, type Source } from "./report.ts";
 import { readConfig } from "./risk.ts";
-import { approve, describe, snapshot, unread, type Review } from "./review.ts";
+import { approve, describe, snapshot, unread, UNRATED, type Review } from "./review.ts";
 
 /** Everything Tranche remembers about a PR. It travels inside Tranche's own comment, so there is no server. */
-type State = { review: Review; /** Who shared the split. */ by: string; /** When the current pieces were first shown. */ shown: string; /** Newest command already handled. */ last: number };
+type State = { review: Review; /** Who shared the split. Empty when Tranche made it by itself, by file. */ by: string; /** When the current pieces were first shown. */ shown: string; /** Newest command already handled. */ last: number };
 type Comment = { id: number; node_id?: string; body: string; created_at: string; updated_at: string; user: { login: string; type: string } | null };
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
 
@@ -28,8 +28,8 @@ export function planComment({ head, pieces }: Review): string {
   return body;
 }
 
-/** Whether a comment is a shared plan, or the bot's report of one. */
-export const hasPlan = (body: string, bot: boolean) => (bot ? !!unpack(body) : parseCommand(body)?.kind === "plan");
+/** Whether a comment is a shared plan, or the bot's report of one. A split made without AI only counts once someone has used it. */
+export const hasPlan = (body: string, bot: boolean) => { if (!bot) return parseCommand(body)?.kind === "plan"; const s = unpack(body); return !!s && (!!s.by || s.review.approvals.length > 0); };
 
 /** Someone else's comment, so nothing in it is trusted beyond being a way to group the edits. */
 function readPlan(body: string): Review | undefined {
@@ -86,13 +86,13 @@ export function render(r: Result, url: string, state: State, notes: string[]): s
       ...x.paths.slice(0, 15).map((p) => file(x, p)), ...(x.paths.length > 15 ? [`- and ${x.paths.length - 15} more files`] : []), "", "</details>", "",
     ]) : ["The details are too long for a GitHub comment. Run Tranche on your computer to see them.", ""]),
     "**After you've read a piece,** comment `/tranche approve 1` (or several: `1 3`). If it isn't right, comment `/tranche changes 1: what to fix`, and the next push shows only what's new.", "",
-    `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. Split shared by ${safe(state.by)}. The project's tests were not run. What to check was written by AI, so it can be wrong or miss things. Approvals here don't replace GitHub's own approval.</sub>`,
+    `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. ${state.by ? `Split shared by ${safe(state.by)}.` : "Split by file, without AI. For an AI's split with notes on what to check, someone can [run Tranche on their computer](https://github.com/tranchehq/tranche#readme) and share it here."} The project's tests were not run. ${rows.some((x) => (x.reason.trim() && !x.reason.includes(UNRATED)) || x.bugs?.length) ? "What to check was written by AI, so it can be wrong or miss things. " : ""}Approvals here don't replace GitHub's own approval.</sub>`,
   ].join("\n");
   for (const d of [Infinity, 400, 80, 0, -1]) { const s = build(d); if (s.length <= LIMIT) return s; }
   throw new Error("This PR has too many separate edits for Tranche to keep track of in a comment.");
 }
 
-export type Env = { api: Api; repo: string; number: number; server?: string; fetch?: (url: string) => Source; now?: () => Date; log?: (s: string) => void };
+export type Env = { api: Api; repo: string; number: number; server?: string; /** Split PRs with at least this many lines to review without being asked. */ minLines?: number; fetch?: (url: string) => Source; now?: () => Date; log?: (s: string) => void };
 
 /** Who last changed Tranche's comment, if it wasn't Tranche. Undefined when GitHub doesn't say. */
 async function meddler(api: Api, id: string | undefined, log: (s: string) => void): Promise<string | undefined> {
@@ -106,7 +106,7 @@ async function meddler(api: Api, id: string | undefined, log: (s: string) => voi
 }
 
 /** One pass: handle new commands, compare with the latest push, and update Tranche's comment. Safe to run again. */
-export async function run({ api, repo, number, server = "https://github.com", fetch = fetchPr, now = () => new Date(), log = console.log }: Env): Promise<string> {
+export async function run({ api, repo, number, server = "https://github.com", minLines, fetch = fetchPr, now = () => new Date(), log = console.log }: Env): Promise<string> {
   const pr = await api("GET", `/repos/${repo}/pulls/${number}`), url = `${server}/${repo}/pull/${number}`;
   if (pr.state !== "open") return "closed";
   const comments: Comment[] = [];
@@ -117,9 +117,10 @@ export async function run({ api, repo, number, server = "https://github.com", fe
   let todo = comments.filter((x) => x.id > (old?.last ?? 0) && x.user?.type === "User").flatMap((x) => { const cmd = parseCommand(x.body); return cmd ? [{ ...cmd, comment: x }] : []; });
   // Whoever edited it could also have reset which commands were handled, so old ones aren't read again.
   if (changedBy) todo = todo.filter((x) => x.kind === "plan");
-  if (!old && !todo.length) return "no plan shared yet";
+  const big = minLines !== undefined && !pr.draft && pr.additions + pr.deletions >= minLines;
+  if (!old && !todo.length && !big) return "no plan shared yet";
 
-  let review = old?.review, by = old?.by ?? "", replanned = false;
+  let review = old?.review, by = old?.by ?? "", replanned = false, asked = false;
   const notes: string[] = [], who = new Map<string, boolean>();
   if (review && changedBy) { review = { ...review, approvals: [] }; notes.push(`⚠️ ${safe(changedBy)} edited this comment, which stores the approvals. They were cleared, so please approve again.`); }
   // Every stored decision needs the comment it came from, still there and never edited.
@@ -137,7 +138,7 @@ export async function run({ api, repo, number, server = "https://github.com", fe
     if (!who.get(login)) { await no("only people with write access can do that."); continue; }
     if (cmd.kind === "unknown") { await no(/^\/tranche\s+undo\b/.test(cmd.said) ? "to take back a decision here, delete the comment that made it." : "Tranche doesn't understand it. Write it like `/tranche approve 1 3` or `/tranche changes 1: what to fix`, with nothing after the numbers of an approval."); continue; }
     if (cmd.kind === "plan") { review = { ...cmd.plan, approvals: review?.approvals ?? [] }; by = login; replanned = true; await react("+1"); continue; }
-    if (kind === "run") { await react(review ? "+1" : "confused"); continue; }
+    if (kind === "run") { asked = true; await react("+1"); continue; }
     if (login === pr.user?.login) { await no(kind === "approve" ? "you can't approve your own PR." : "you can't review your own PR."); continue; }
     if (!review || !old || replanned) { await no("the pieces weren't shown yet. Please look at them first."); continue; }
     if (comment.updated_at !== comment.created_at) { await no("the comment was edited. Please post a new one."); continue; }
@@ -146,19 +147,22 @@ export async function run({ api, repo, number, server = "https://github.com", fe
     try { review = approve(review, numbers, login, comment.created_at, cmd.kind === "changes" ? cmd.said : undefined); await react("+1"); } catch (e) { await no((e as Error).message); }
   }
 
-  if (!review) return "no plan shared yet";
+  if (!review && !asked && !big) return "no plan shared yet";
   const src = fetch(url), last = Math.max(old?.last ?? 0, ...(changedBy ? comments : todo.map((t) => t.comment)).map((x) => x.id));
   // A PR can end up with no changes, for example when they were merged another way. The decisions are kept in case there are some again.
   if (git(src.repo, ["rev-parse", `${src.base}^{tree}`]) === git(src.repo, ["rev-parse", `${src.head}^{tree}`])) {
-    if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: [pack({ review, by, shown: now().toISOString(), last }), "### Tranche: there's nothing to review", "", ...notes.flatMap((n) => [`> ${n}`, ""]), `As of ${src.head.slice(0, 7)}, this PR changes nothing.`].join("\n") });
+    if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: [pack({ review: review!, by, shown: now().toISOString(), last }), "### Tranche: there's nothing to review", "", ...notes.flatMap((n) => [`> ${n}`, ""]), `As of ${src.head.slice(0, 7)}, this PR changes nothing.`].join("\n") });
     return "nothing to review";
   }
-  for (const head of new Set(review.approvals.flatMap((a) => [a.head, ...(a.base ? [a.base] : [])]))) {
+  for (const head of new Set((review?.approvals ?? []).flatMap((a) => [a.head, ...(a.base ? [a.base] : [])]))) {
     try { git(src.repo, ["fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", head]); } catch { /* a missing version is reported as "check again" */ }
   }
   let rules: string | undefined; try { rules = utf8(git(src.repo, ["show", `${src.base}:tranche.json`])); } catch { /* optional */ }
   let cfg = {}; try { if (rules !== undefined) cfg = readConfig(rules); } catch (e) { notes.push(`⚠️ This project's own rules weren't used. ${safe((e as Error).message)}`); }
-  const r = await analyze(src, { url, before: review, reuse: true, cfg, log });
+  // A split Tranche made by itself is made again after a push, until someone has decided something about it.
+  const r = await analyze(src, { url, before: review, reuse: !!review && (!!by || review.approvals.length > 0), to: { ai: "none" }, cfg, log });
+  // Lock files and other generated code can make a small change look big.
+  if (!review && !asked && r.rows.reduce((a, x) => a + x.toReview, 0) < minLines!) return "too small to split";
   const next = snapshot(r.c, r.plan.pieces, r.approvals), key = (x: Review) => JSON.stringify([x.head, x.pieces.map((p) => p.edits.map((e) => e.print))]);
   const state: State = { review: next, by, shown: old && !changedBy && key(old.review) === key(next) ? old.shown : now().toISOString(), last };
   const body = render(r, url, state, notes);
@@ -176,11 +180,12 @@ export async function main() {
     if (!r.ok) throw new Error(`GitHub said ${r.status} for ${method} ${path}: ${(await r.text()).slice(0, 300)}`);
     return r.status === 204 ? undefined : r.json();
   };
-  try { console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL })); }
+  const min = env.TRANCHE_MIN_LINES?.trim(); if (min && !/^\d+$/.test(min)) throw new Error(`min-lines has to be a whole number, such as 300, not "${min}".`);
+  try { console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL, ...(min ? { minLines: Number(min) } : {}) })); }
   catch (e) {
-    // GitHub never lets a run started by a push to a fork write anything. Failing would only put a red cross on the PR.
+    // GitHub never lets a run started by a fork or by Dependabot write anything. Failing would only put a red cross on the PR.
     const from = event.pull_request?.head?.repo?.full_name;
-    if (!event.pull_request || from === env.GITHUB_REPOSITORY || !/said 403/.test((e as Error).message)) throw e;
-    console.log("This PR comes from a fork, so GitHub doesn't let this run update the comment. Comment /tranche on the PR to update it.");
+    if (!event.pull_request || (from === env.GITHUB_REPOSITORY && env.GITHUB_ACTOR !== "dependabot[bot]") || !/said 403/.test((e as Error).message)) throw e;
+    console.log("This PR comes from a fork or from Dependabot, so GitHub doesn't let this run comment. Someone with write access can comment /tranche on the PR instead.");
   }
 }
