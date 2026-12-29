@@ -70,6 +70,7 @@ This adds a check named **Tranche** to every PR. It turns green when each piece 
 
 Before you turn it on:
 
+- For private repositories, GitHub only offers required checks on its paid plans. Without that, the check still shows but doesn't block anything.
 - You need at least two people with write access, because nobody can approve their own PR.
 - On PRs from forks and Dependabot, the check stays missing until someone comments `/tranche`, whatever their size. They then need an approval.
 - It doesn't work with GitHub's merge queue yet.
