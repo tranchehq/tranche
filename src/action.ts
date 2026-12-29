@@ -24,8 +24,8 @@ export function pack(s: State, tight = false): string {
   const all = s.review.pieces.flatMap((p) => p.edits), index = new Map(all.map((e, i) => [e.print, i])), out: (Mark | Group)[] = [];
   let last = "";
   for (const m of s.review.approvals) {
-    const { print, path, at, ...same } = m, i = index.get(print);
-    if (i === undefined || all[i].path !== path) { out.push(m); last = ""; continue; }
+    const { print, path: _, at, ...same } = m, i = index.get(print);
+    if (i === undefined) { out.push(m); last = ""; continue; }
     const g: Group = { i: [i], shift: at - all[i].at, same }, key = JSON.stringify([g.shift, same]);
     if (key === last) (out.at(-1) as Group).i.push(i); else out.push(g);
     last = key;
