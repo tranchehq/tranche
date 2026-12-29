@@ -36,6 +36,45 @@ jobs:
 
 `min-lines` is how many lines to review a PR needs before Tranche splits it by itself. Generated files don't count, and drafts wait until they're ready. Without `min-lines`, Tranche waits until someone shares a split or comments `/tranche`.
 
+## Block merging until every piece is approved
+
+This adds a check named **Tranche** to every PR. It turns green when each piece is approved, and a push that changes a piece sets it back to waiting. PRs smaller than `min-lines` pass by themselves.
+
+1. In the workflow file, listen for a few more events, allow the check, and turn it on:
+
+   ```yaml
+   on:
+     pull_request:
+       types: [opened, synchronize, reopened, ready_for_review, edited]
+     issue_comment:
+       types: [created, edited, deleted]
+
+   permissions:
+     contents: read
+     pull-requests: write
+     statuses: write
+   ```
+
+   ```yaml
+       if: github.event_name == 'pull_request' || (github.event.issue.pull_request && (startsWith(github.event.comment.body, '/tranche') || startsWith(github.event.changes.body.from, '/tranche')))
+   ```
+
+   ```yaml
+         - uses: tranchehq/tranche@main
+           with:
+             min-lines: 300
+             merge-check: true
+   ```
+
+2. Open a PR, so GitHub learns the check's name. Then, in the repository's settings, add a branch rule for your main branch, turn on **Require status checks to pass**, and add **Tranche**.
+
+Before you turn it on:
+
+- You need at least two people with write access, because nobody can approve their own PR.
+- On PRs from forks and Dependabot, the check stays missing until someone comments `/tranche`, whatever their size. They then need an approval.
+- It doesn't work with GitHub's merge queue yet.
+- It stops people from skipping a review by accident. It can't stop someone with write access who sets out to fake it, because GitHub lets them set checks and change workflows.
+
 ## Add an AI's notes
 
 This replaces the split by file. Approvals of the same edits are kept.
@@ -81,12 +120,12 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 - An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
 - The latest decision on a piece counts. If someone approves a piece after a teammate asked for changes, the plan says so.
 - Edited comments don't count. If someone edits or deletes the comment they approved with, that approval stops counting the next time the plan updates.
-- It doesn't replace GitHub's own approval, and it doesn't block merging.
+- It doesn't replace GitHub's own approval. It blocks merging only if you [turn that on](#block-merging-until-every-piece-is-approved).
 
 ## Safety
 
 - Tranche reads the PR's changes but never runs its code. Splitting sends them to the AI you choose, including when `watch` does it.
-- It needs permission to read code and to comment on pull requests, and nothing else.
+- It needs permission to read code and to comment on pull requests. The merge check also needs permission to set statuses. It needs nothing else.
 - A shared plan's wording comes from whoever shared it, and the plan shows their name. Tranche checks the edits itself, so a plan can't hide any.
 - Approvals are stored inside Tranche's comment. If anyone else edits it, Tranche clears the approvals the next time it runs, and says who did it. Until then, the edited comment is what people see, so comment `/tranche` to check. Someone who can change the repository's workflows could still post as the same bot.
 

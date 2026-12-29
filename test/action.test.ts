@@ -11,19 +11,21 @@ const BOT = { login: "github-actions[bot]", type: "Bot" }, T0 = Date.parse("2026
 /** A pretend GitHub holding one PR, two files, and whatever people comment. */
 function world() {
   const c = change({ "k.txt": "k\n" }, { "a.py": L("a"), "b.py": L("b") });
-  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined };
+  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined, check: false, statuses: [] as any[], twins: [] as any[], broken: false };
   const api: Api = async (method, path, body: any) => {
     if (path.endsWith("/permission")) return { permission: { sam: "write", ann: "admin", dev: "write" }[path.split("/").at(-2)!] ?? "read" };
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
     if (path === "/graphql") return w.editor === "broken" ? { errors: [{ message: "no" }] } : { data: { node: { editor: w.editor } } };
+    if (path.includes("/statuses/")) return void w.statuses.push({ sha: path.split("/").at(-1), ...body });
+    if (path.includes("/commits/")) return w.twins;
     if (method === "PATCH") return void (w.comments.find((x) => path.endsWith(`/${x.id}`)).body = body.body);
     if (method === "POST") return void w.comments.push({ id: 1000 + w.comments.length, node_id: "n", body: body.body, user: BOT, created_at: at(w.clock), updated_at: at(w.clock) });
     if (path.includes("/comments?")) return path.endsWith("page=1") ? w.comments : [];
-    return { state: "open", user: { login: "dev" }, draft: w.draft, additions: 400, deletions: 0 };
+    return { state: "open", user: { login: "dev" }, draft: w.draft, additions: 400, deletions: 0, head: { sha: w.head } };
   };
   const plan = (order = ["u1", "u2"]) => planComment(snapshot(c, order.map((u) => ({ title: `Piece ${u}`, purpose: "p", risk: "low", reason: "r", units: [u] }))));
   const say = (login: string, body: string, s: number, more = {}) => w.comments.push({ id: 1000 + w.comments.length, body, user: { login, type: "User" }, created_at: at(s), updated_at: at(s), ...more });
-  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, minLines: w.minLines, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => ({ repo: c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }) }); };
+  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, minLines: w.minLines, mergeCheck: w.check, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => { if (w.broken) throw new Error("boom"); return { repo: c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }; } }); };
   const push = (files: Record<string, string>) => {
     git(c.repo, ["read-tree", c.head]);
     for (const [p, s] of Object.entries(files)) git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${p}`]);
@@ -177,4 +179,34 @@ test("a split without AI is made again after a push until someone decides someth
   say("sam", "/tranche approve 1", 60); await go(61); assert.match(report(), /1 of 3 pieces approved/); assert.equal(hasPlan(report(), true), true);
   push({ "c.py": L("c"), "d.py": L("d") }); await go(80); assert.match(report(), /1 of 4 pieces approved/); assert.match(report(), /Added since this PR was split/);
   say("dev", plan(), 90); await go(91); assert.match(report(), /Split shared by dev/); assert.match(report(), /✅ Approved/, "the approval of the same edits is kept");
+});
+
+const checked = () => { const x = world(); x.w.comments.length = 0; x.w.check = true; x.w.minLines = 300; return { ...x, now: () => { const s = x.w.statuses.at(-1); assert.equal(s.sha, x.w.head); assert.equal(s.context, "Tranche"); return `${s.state}: ${s.description}`; } }; };
+
+test("the merge check turns green only when every piece is approved, and a push takes that back", async () => {
+  const { w, say, go, push, now, report } = checked();
+  await go(0); assert.equal(now(), "pending: 0 of 2 pieces approved"); assert.match(report(), /check turns green when every piece/);
+  say("dev", "/tranche approve 1 2", 60); await go(61); assert.equal(now(), "pending: 0 of 2 pieces approved");
+  say("sam", "/tranche approve 1", 120); say("ann", "/tranche changes 2: no", 121); await go(122); assert.equal(now(), "failure: 1 of 2 pieces approved, 1 needs changes");
+  say("sam", "/tranche approve 2", 180); await go(181); assert.equal(now(), "success: 2 of 2 pieces approved");
+  push({ "b.py": L("b", " + 1") }); await go(240); assert.equal(now(), "pending: 1 of 2 pieces approved");
+  say("ann", "/tranche approve 2", 300); await go(301); assert.match(now(), /^success/);
+  w.comments = w.comments.filter((x) => x.created_at !== at(300)); await go(360); assert.equal(now(), "pending: 1 of 2 pieces approved");
+});
+
+test("small PRs pass the merge check by the real line count, and drafts wait", async () => {
+  const { w, go, now, push } = checked(); w.minLines = 401;
+  assert.equal(await go(0), "too small to split"); assert.equal(now(), "success: Small enough to review in one go: 400 lines to read"); assert.equal(w.comments.length, 0);
+  // GitHub still says 400 lines here.
+  push({ "c.py": L("c") }); assert.equal(await go(60), "posted"); assert.match(now(), /^pending: 0 of 3/);
+  const d = checked(); d.w.draft = true; assert.equal(await d.go(0), "no plan shared yet"); assert.match(d.now(), /^pending: Waiting until this draft/);
+  d.w.draft = false; d.w.head = d.w.base; await d.go(60); assert.equal(d.now(), "success: This PR changes nothing");
+});
+
+test("a green merge check can't be borrowed from another PR or outlive a failed run", async () => {
+  const { w, go, now, say } = checked(); w.minLines = 1000; const twin = { number: 7, state: "open", head: { sha: w.head } };
+  w.twins = [twin]; await go(0); assert.match(now(), /^pending: #7 has the same commits/);
+  w.twins = [{ ...twin, number: 1 }, { ...twin, state: "closed" }, { ...twin, head: { sha: "other" } }]; await go(1); assert.match(now(), /^success/);
+  w.broken = true; await assert.rejects(go(2), /boom/); assert.match(now(), /^error/);
+  const off = world(); await off.go(0); off.say("sam", "/tranche approve 1 2", 60); await off.go(61); assert.equal(off.w.statuses.length, 0);
 });

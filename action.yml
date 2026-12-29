@@ -5,6 +5,9 @@ inputs:
   min-lines:
     description: Split PRs with at least this many lines to review as soon as they are opened. Without it, Tranche waits until someone shares a split or comments /tranche.
     required: false
+  merge-check:
+    description: Set to true to add a check named Tranche that turns green when every piece is approved. Needs min-lines, and "statuses: write" in the workflow. Make the check required in GitHub's settings to block merging.
+    required: false
 runs:
   using: composite
   steps:
@@ -20,4 +23,5 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         TRANCHE_MIN_LINES: ${{ inputs.min-lines }}
+        TRANCHE_MERGE_CHECK: ${{ inputs.merge-check }}
         TRANCHE_HOME: ${{ runner.temp }}/tranche
