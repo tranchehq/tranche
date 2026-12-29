@@ -38,13 +38,15 @@ jobs:
 
 ## Block merging until every piece is approved
 
-This adds a check named **Tranche** to every PR. It turns green when each piece is approved, and a push that changes a piece sets it back to waiting. PRs smaller than `min-lines` pass by themselves.
+This adds a check named **Tranche** to every PR. It turns green when each piece is approved, and a push that changes a piece sets it back to waiting. PRs smaller than `min-lines` pass by themselves, and the check says how much it left out of that count, such as generated lines or images.
 
-1. In the workflow file, listen for a few more events, allow the check, and turn it on:
+1. Use this as the whole workflow file instead:
 
    ```yaml
+   name: Tranche
+
    on:
-     pull_request:
+     pull_request_target:
        types: [opened, synchronize, reopened, ready_for_review, edited]
      issue_comment:
        types: [created, edited, deleted]
@@ -53,26 +55,35 @@ This adds a check named **Tranche** to every PR. It turns green when each piece 
      contents: read
      pull-requests: write
      statuses: write
-   ```
 
-   ```yaml
-       if: github.event_name == 'pull_request' || (github.event.issue.pull_request && (startsWith(github.event.comment.body, '/tranche') || startsWith(github.event.changes.body.from, '/tranche')))
-   ```
-
-   ```yaml
+   jobs:
+     review-plan:
+       if: github.event_name == 'pull_request_target' || (github.event.issue.pull_request && (startsWith(github.event.comment.body, '/tranche') || startsWith(github.event.changes.body.from, '/tranche')))
+       runs-on: ubuntu-latest
+       timeout-minutes: 15
+       concurrency:
+         group: tranche-${{ github.event.pull_request.number || github.event.issue.number }}
+       steps:
          - uses: tranchehq/tranche@main
            with:
              min-lines: 300
              merge-check: true
    ```
 
+   `pull_request_target` lets Tranche update the check on PRs from forks too. It gives the workflow write access on them, so **never add a step here that checks out or runs a PR's code.** Tranche only reads it.
+
 2. Open a PR, so GitHub learns the check's name. Then, in the repository's settings, add a branch rule for your main branch, turn on **Require status checks to pass**, and add **Tranche**.
+
+3. PRs that were already open need a push or a `/tranche` comment to get the check.
 
 Before you turn it on:
 
 - For private repositories, GitHub only offers required checks on its paid plans. Without that, the check still shows but doesn't block anything.
 - You need at least two people with write access, because nobody can approve their own PR.
-- On PRs from forks and Dependabot, the check stays missing until someone comments `/tranche`, whatever their size. They then need an approval.
+- Once a PR has been split, it needs approvals even if it gets smaller later.
+- GitHub keeps checks on commits. If two open PRs end in the same commit, such as one fix going to two branches, both wait until one is closed. Give the second one its own commit instead.
+- For the few seconds until Tranche starts, an old green check can still show after someone deletes an approval or changes the PR's target branch.
+- A PR with many hundreds of separate edits can be too big for Tranche to keep track of. The check says so, and stays red until the PR is split.
 - It doesn't work with GitHub's merge queue yet.
 - It stops people from skipping a review by accident. It can't stop someone with write access who sets out to fake it, because GitHub lets them set checks and change workflows.
 
@@ -95,7 +106,7 @@ tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
 
 To take a decision back, delete the comment that made it. If Tranche can't read a command, the plan says so. Don't write anything after the numbers of an approval: it could be a condition, so it isn't counted.
 
-GitHub doesn't let Tranche comment by itself on PRs from forks or Dependabot. Comment `/tranche` to start, and again after a push.
+GitHub doesn't let Tranche comment by itself on PRs from forks or Dependabot. Comment `/tranche` to start, and again after a push. With the [merge check](#block-merging-until-every-piece-is-approved) on, it can.
 
 ## Share AI splits automatically
 

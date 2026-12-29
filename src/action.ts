@@ -12,13 +12,35 @@ type Comment = { id: number; node_id?: string; body: string; created_at: string;
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
 
 export const BOT = "github-actions[bot]", /** The name teams pick when they make the check required. */ CHECK = "Tranche";
+const TOO_MANY = "This PR has too many separate edits for Tranche to keep track of. Split it into smaller PRs";
 const MARK = "<!-- tranche:v1 ", LIMIT = 65_000;
 const hide = (x: unknown) => `${MARK}${gzipSync(JSON.stringify(x)).toString("base64")} -->`;
-export const pack = (s: State) => hide(s);
+type Mark = Review["approvals"][number];
+/** Marks in a row that share everything but the edit. `i` says which edits, `shift` how far their lines moved. */
+type Group = { i: number[]; shift: number; same: Omit<Mark, "print" | "path" | "at"> };
+/** `tight` leaves out what an approval repeats from the edit it's about. Older versions of Tranche can't read that, so it's only for PRs that need the room. */
+export function pack(s: State, tight = false): string {
+  if (!tight) return hide(s);
+  const all = s.review.pieces.flatMap((p) => p.edits), index = new Map(all.map((e, i) => [e.print, i])), out: (Mark | Group)[] = [];
+  let last = "";
+  for (const m of s.review.approvals) {
+    const { print, path, at, ...same } = m, i = index.get(print);
+    if (i === undefined || all[i].path !== path) { out.push(m); last = ""; continue; }
+    const g: Group = { i: [i], shift: at - all[i].at, same }, key = JSON.stringify([g.shift, same]);
+    if (key === last) (out.at(-1) as Group).i.push(i); else out.push(g);
+    last = key;
+  }
+  return hide({ ...s, review: { ...s.review, approvals: [] }, tight: out });
+}
+function loosen({ tight, ...s }: State & { tight?: (Mark | Group)[] }): State {
+  if (!tight) return s;
+  const all = s.review.pieces.flatMap((p) => p.edits);
+  return { ...s, review: { ...s.review, approvals: tight.flatMap((m) => ("i" in m ? m.i.map((i): Mark => ({ ...m.same, print: all[i].print, path: all[i].path, at: all[i].at + m.shift })) : [m])) } };
+}
 export function unpack(body: string): State | undefined {
   const m = body.startsWith(MARK) ? body.slice(MARK.length).match(/^([\w+/=]+) -->/) : null;
   if (!m) return undefined;
-  try { return JSON.parse(gunzipSync(Buffer.from(m[1], "base64"), { maxOutputLength: 1 << 25 }).toString()); } catch { return undefined; }
+  try { return loosen(JSON.parse(gunzipSync(Buffer.from(m[1], "base64"), { maxOutputLength: 1 << 25 }).toString())); } catch { return undefined; }
 }
 
 /** The comment `tranche share` posts. Only the split goes in: approvals are given on the PR itself. */
@@ -48,6 +70,8 @@ const ONE = "#?\\d{1,4}(?:[ \\t]*-[ \\t]*#?\\d{1,4})?", LIST = `${ONE}(?:(?:[ \\
 const APPROVE = new RegExp(`^/tranche[ \\t]+approve[ \\t]+(${LIST})$`), CHANGES = new RegExp(`^/tranche[ \\t]+changes[ \\t]+(${LIST})(?:[ \\t]*(?::|\\r?\\n)|[ \\t]+|$)([\\s\\S]*)$`);
 const listed = (s: string): number[] | undefined => { const out = [...s.matchAll(/(\d+)(?:[ \t]*-[ \t]*#?(\d+))?/g)].map(([, a, b]) => (b && +b < +a ? undefined : Array.from({ length: +(b ?? a) - +a + 1 }, (_, i) => +a + i))); return out.includes(undefined) ? undefined : out.flat() as number[]; };
 export function parseCommand(body: string): Command | undefined {
+  // GitHub only starts Tranche for comments that begin with the command, so one that doesn't could be deleted without Tranche noticing.
+  if (/^\s/.test(body)) return undefined;
   const text = body.trim(), unknown: Command = { kind: "unknown", numbers: [], said: text.split(/\r?\n/)[0].slice(0, 60) };
   if (/^\/tranche plan\r?\n/.test(body)) { const plan = readPlan(body); return plan ? { kind: "plan", numbers: [], plan } : unknown; }
   if (!/^\/tranche(\s|$)/.test(text)) return undefined;
@@ -66,13 +90,13 @@ type Result = Awaited<ReturnType<typeof analyze>>;
 const STATE = { approved: "✅ Approved", recheck: "🟠 Check again", changed: "🔁 Changed", waiting: "🔴 Needs changes", unreviewed: "⚪ Not reviewed" };
 
 export function render(r: Result, url: string, state: State, notes: string[], mergeCheck = false): string {
-  const { rows, c, all } = r, done = rows.filter((x) => x.review?.state === "approved").length, hidden = pack(state);
+  const { rows, c, all } = r, done = rows.filter((x) => x.review?.state === "approved").length;
   const file = (row: (typeof rows)[number], path: string) => {
     const hash = createHash("sha256").update(Buffer.from(path, "latin1")).digest("hex"), u = c.units.find((x) => x.path === path && row.units.includes(x.id))!;
     return `- [${codeName(path)}](${url}/files#diff-${hash}${u.kind === "edit" && u.newCount ? `R${u.newStart}` : ""})`;
   };
   /** `detail` is how many new lines to show in each piece. Below zero leaves the pieces out. */
-  const build = (detail: number) => [
+  const build = (detail: number, hidden: string) => [
     hidden, `### Tranche: ${done ? `${done} of ${rows.length} pieces approved` : rows.length > 1 ? `review this in ${rows.length} pieces` : "this is best reviewed as one piece"}`, "",
     ...notes.flatMap((n) => [`> ${n}`, ""]),
     "| | Piece | Lines | Care | Status |", "| --- | --- | --- | --- | --- |",
@@ -88,8 +112,8 @@ export function render(r: Result, url: string, state: State, notes: string[], me
     `**After you've read a piece,** comment \`/tranche approve 1\` (or several: \`1 3\`). If it isn't right, comment \`/tranche changes 1: what to fix\`, and the next push shows only what's new.${mergeCheck ? " The Tranche check turns green when every piece is approved." : ""}`, "",
     `<sub>+${all.add} -${all.del} in ${c.files.length} files, as of ${c.head.slice(0, 7)}. The pieces add up to exactly this PR. ${state.by ? `Split shared by ${safe(state.by)}.` : "Split by file, without AI. For an AI's split with notes on what to check, someone can [run Tranche on their computer](https://github.com/tranchehq/tranche#readme) and share it here."} The project's tests were not run. ${rows.some((x) => (x.reason.trim() && !x.reason.includes(UNRATED)) || x.bugs?.length) ? "What to check was written by AI, so it can be wrong or miss things. " : ""}Approvals here don't replace GitHub's own approval.</sub>`,
   ].join("\n");
-  for (const d of [Infinity, 400, 80, 0, -1]) { const s = build(d); if (s.length <= LIMIT) return s; }
-  throw new Error("This PR has too many separate edits for Tranche to keep track of in a comment.");
+  for (const tight of [false, true]) { const hidden = pack(state, tight); for (const d of [Infinity, 400, 80, 0, -1]) { const s = build(d, hidden); if (s.length <= LIMIT) return s; } }
+  throw new Error(TOO_MANY);
 }
 
 export type Env = { api: Api; repo: string; number: number; server?: string; /** Split PRs with at least this many lines to review without being asked. */ minLines?: number; /** Also say on the commit whether merging can go ahead. Needs `minLines`. */ mergeCheck?: boolean; fetch?: (url: string) => Source; now?: () => Date; log?: (s: string) => void };
@@ -115,14 +139,16 @@ export async function run(env: Env): Promise<string> {
   const tell: Tell = async (state, said, head) => {
     // GitHub keeps this on the commit, not the PR. Otherwise a small PR could unlock a big one that ends in the same commit.
     if (state === "success") {
-      const twin = (await api("GET", `/repos/${repo}/commits/${head}/pulls?per_page=100`)).find((x: any) => x.state === "open" && x.number !== number && x.head?.sha === head);
+      // Asking GitHub for a commit's PRs leaves out the ones from forks, so this looks through every open one.
+      let twin: any;
+      for (let page = 1, more = true; more && !twin; page++) { const got: any[] = await api("GET", `/repos/${repo}/pulls?state=open&per_page=100&page=${page}`); twin = got.find((x) => x.number !== number && x.head?.sha === head); more = got.length === 100; }
       if (twin) [state, said] = ["pending", `#${twin.number} has the same commits. Close it, then comment /tranche here`];
     }
     await api("POST", `/repos/${repo}/statuses/${head}`, { state, description: said.slice(0, 140), context: CHECK, target_url: url });
   };
-  try { return await pass(env, pr, url, tell); }
-  // An earlier green check must not outlive a check that failed.
-  catch (e) { await tell("error", "Tranche couldn't check this PR. The run's log says why", pr.head.sha).catch(() => {}); throw e; }
+  // First, so an earlier green check is gone even if this run dies halfway.
+  try { await tell("pending", "Reading the latest changes", pr.head.sha); return await pass(env, pr, url, tell); }
+  catch (e) { await tell("error", (e as Error).message === TOO_MANY ? TOO_MANY : "Tranche couldn't check this PR. The run's log says why", pr.head.sha).catch(() => {}); throw e; }
 }
 
 async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, now = () => new Date(), log = console.log }: Env, pr: any, url: string, tell: Tell): Promise<string> {
@@ -182,7 +208,12 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   const r = await analyze(src, { url, before: review, reuse: !!review && (!!by || review.approvals.length > 0), to: { ai: "none" }, cfg, log });
   // Lock files and other generated code can make a small change look big.
   const lines = r.rows.reduce((a, x) => a + x.toReview, 0);
-  if (!review && !asked && lines < minLines!) { await tell("success", `Small enough to review in one go: ${lines} line${lines === 1 ? "" : "s"} to read`, src.head); return "too small to split"; }
+  if (!review && !asked && lines < minLines!) {
+    const n = (x: number, one: string, many: string) => `${x} ${x === 1 ? one : many}`, made = r.rows.reduce((a, x) => a + x.generated, 0), blank = new Set(r.c.units.filter((u) => !u.added && !u.removed && u.kind !== "renamed").map((u) => u.path)).size;
+    const more = [...(made ? [n(made, "generated line", "generated lines")] : []), ...(blank ? [n(blank, "file without text changes", "files without text changes")] : [])];
+    await tell("success", `Small enough to review in one go: ${n(lines, "line", "lines")} to read${more.length ? `, not counting ${more.join(" and ")}` : ""}`, src.head);
+    return "too small to split";
+  }
   const next = snapshot(r.c, r.plan.pieces, r.approvals), key = (x: Review) => JSON.stringify([x.head, x.pieces.map((p) => p.edits.map((e) => e.print))]);
   const state: State = { review: next, by, shown: old && !changedBy && key(old.review) === key(next) ? old.shown : now().toISOString(), last };
   const body = render(r, url, state, notes, mergeCheck);
@@ -196,22 +227,25 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
 export async function main() {
   const env = process.env, event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8")), number = event.pull_request?.number ?? (event.issue?.pull_request ? event.issue.number : undefined);
   if (!number) return console.log("Not a pull request, so there is nothing to do.");
-  // A command that was edited into something else counts too, since its approval has to go.
-  if (event.comment && ![event.comment.body, event.changes?.body?.from ?? ""].some((x) => /^\s*\/tranche\b/.test(x))) return console.log("Not a Tranche command.");
-  if (event.pull_request && event.action === "edited" && !event.changes?.base) return console.log("Only the title or description changed.");
+  const min = env.TRANCHE_MIN_LINES?.trim(), check = env.TRANCHE_MERGE_CHECK?.trim() || "false";
+  if (min && !/^\d+$/.test(min)) throw new Error(`min-lines has to be a whole number, such as 300, not "${min}".`);
+  if (!/^(true|false)$/.test(check)) throw new Error(`merge-check has to be true or false, not "${check}".`);
+  const mergeCheck = check === "true";
+  if (mergeCheck && !min) throw new Error("merge-check needs min-lines, so Tranche knows which PRs are small enough to skip.");
+  // With pull_request, GitHub doesn't let runs for forks take a green check back, and skips commits that say [skip ci].
+  if (mergeCheck && env.GITHUB_EVENT_NAME === "pull_request") throw new Error("merge-check needs `pull_request_target` in the workflow file instead of `pull_request`. See https://github.com/tranchehq/tranche/blob/main/docs/github.md");
+  // GitHub drops a waiting run when a newer one arrives. So with the merge check on, every run does everything, in case it replaced one that mattered.
+  if (!mergeCheck && event.comment && !/^\/tranche\b/.test(event.comment.body)) return console.log("Not a Tranche command.");
   const api: Api = async (method, path, body) => {
     const r = await globalThis.fetch(path === "/graphql" ? env.GITHUB_GRAPHQL_URL! : `${env.GITHUB_API_URL}${path}`, { method, headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "tranche" }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!r.ok) throw new Error(`GitHub said ${r.status} for ${method} ${path}: ${(await r.text()).slice(0, 300)}`);
     return r.status === 204 ? undefined : r.json();
   };
-  const min = env.TRANCHE_MIN_LINES?.trim(); if (min && !/^\d+$/.test(min)) throw new Error(`min-lines has to be a whole number, such as 300, not "${min}".`);
-  const check = env.TRANCHE_MERGE_CHECK?.trim() || "false"; if (!/^(true|false)$/.test(check)) throw new Error(`merge-check has to be true or false, not "${check}".`);
-  if (check === "true" && !min) throw new Error("merge-check needs min-lines, so Tranche knows which PRs are small enough to skip.");
-  try { console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL, ...(min ? { minLines: Number(min) } : {}), mergeCheck: check === "true" })); }
+  try { console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL, ...(min ? { minLines: Number(min) } : {}), mergeCheck })); }
   catch (e) {
     // GitHub never lets a run started by a fork or by Dependabot write anything. Failing would only put a red cross on the PR.
     const from = event.pull_request?.head?.repo?.full_name;
-    if (!event.pull_request || (from === env.GITHUB_REPOSITORY && env.GITHUB_ACTOR !== "dependabot[bot]") || !/said 403/.test((e as Error).message)) {
+    if (mergeCheck || !event.pull_request || (from === env.GITHUB_REPOSITORY && env.GITHUB_ACTOR !== "dependabot[bot]") || !/said 403/.test((e as Error).message)) {
       if (/said 403 for POST \S*\/statuses\//.test((e as Error).message)) throw new Error("GitHub doesn't let this workflow set the merge check. Add `statuses: write` under `permissions` in the workflow file.");
       throw e;
     }

@@ -17,7 +17,7 @@ function world() {
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
     if (path === "/graphql") return w.editor === "broken" ? { errors: [{ message: "no" }] } : { data: { node: { editor: w.editor } } };
     if (path.includes("/statuses/")) return void w.statuses.push({ sha: path.split("/").at(-1), ...body });
-    if (path.includes("/commits/")) return w.twins;
+    if (path.includes("/pulls?")) return path.endsWith("page=1") ? w.twins : [];
     if (method === "PATCH") return void (w.comments.find((x) => path.endsWith(`/${x.id}`)).body = body.body);
     if (method === "POST") return void w.comments.push({ id: 1000 + w.comments.length, node_id: "n", body: body.body, user: BOT, created_at: at(w.clock), updated_at: at(w.clock) });
     if (path.includes("/comments?")) return path.endsWith("page=1") ? w.comments : [];
@@ -110,12 +110,12 @@ test("a plan can't leave edits out or bring its own approvals", async () => {
 
 test("commands, hidden state and outside text are read strictly", () => {
   assert.deepEqual(parseCommand("/tranche approve 1, 3"), { kind: "approve", numbers: [1, 3] });
-  assert.deepEqual(parseCommand(" /tranche \n")?.kind, "run");
+  assert.deepEqual(parseCommand("/tranche \n")?.kind, "run");
   assert.deepEqual(parseCommand("/tranche changes 1, 3: fix 2 things"), { kind: "changes", numbers: [1, 3], said: "fix 2 things" });
   assert.deepEqual(parseCommand("/tranche changes 2\nwhy\nnot"), { kind: "changes", numbers: [2], said: "why\nnot" });
   for (const [s, numbers] of [["1-3", [1, 2, 3]], ["1 - 2, 4", [1, 2, 4]], ["#1, #2 and 4", [1, 2, 4]], ["1 & 2", [1, 2]]] as const) assert.deepEqual(parseCommand(`/tranche approve ${s}`), { kind: "approve", numbers }, s);
   assert.deepEqual(parseCommand("/tranche changes 1 because 2 is wrong"), { kind: "changes", numbers: [1], said: "because 2 is wrong" }); assert.deepEqual(parseCommand("/tranche changes 2 10ms is slow"), { kind: "changes", numbers: [2], said: "10ms is slow" });
-  for (const s of ["please /tranche", "> /tranche approve 1", "/tranches"]) assert.equal(parseCommand(s), undefined, s);
+  for (const s of ["please /tranche", " /tranche approve 1", "\n/tranche approve 1", "> /tranche approve 1", "/tranches"]) assert.equal(parseCommand(s), undefined, s);
   // Anything else gets an answer, so nobody thinks it was counted.
   for (const s of ["/tranche approve", "/tranche approve all", "/tranche approve 3-1", "/tranche approve 1 but not 2", "/tranche approve 1\nnot really", "/tranche changes", "/tranche changes: 1", "/tranche undo 1", "/tranche plan\nhello"]) assert.equal(parseCommand(s)?.kind, "unknown", s);
   const t0 = Date.now(); parseCommand("/tranche approve 1" + " ".repeat(60_000) + "x"); parseCommand("/tranche changes " + "1 ".repeat(30_000) + "-"); assert.ok(Date.now() - t0 < 2000, "a strange comment doesn't take long");
@@ -206,7 +206,21 @@ test("small PRs pass the merge check by the real line count, and drafts wait", a
 test("a green merge check can't be borrowed from another PR or outlive a failed run", async () => {
   const { w, go, now, say } = checked(); w.minLines = 1000; const twin = { number: 7, state: "open", head: { sha: w.head } };
   w.twins = [twin]; await go(0); assert.match(now(), /^pending: #7 has the same commits/);
-  w.twins = [{ ...twin, number: 1 }, { ...twin, state: "closed" }, { ...twin, head: { sha: "other" } }]; await go(1); assert.match(now(), /^success/);
-  w.broken = true; await assert.rejects(go(2), /boom/); assert.match(now(), /^error/);
+  w.twins = [...Array.from({ length: 99 }, () => ({ ...twin, head: { sha: "other" } })), { ...twin, number: 1 }]; await go(1); assert.match(now(), /^success/);
+  w.broken = true; await assert.rejects(go(2), /boom/); assert.match(now(), /^error/); assert.match(w.statuses.at(-2).description, /Reading the latest/); assert.equal(w.statuses.at(-2).state, "pending");
   const off = world(); await off.go(0); off.say("sam", "/tranche approve 1 2", 60); await off.go(61); assert.equal(off.w.statuses.length, 0);
+});
+
+test("what a small PR leaves out of its line count is said", async () => {
+  const { go, now, push } = checked(); push({ "a.py": "a = 1\n", "x.wasm": "\0\0", "package-lock.json": "{\n}\n" });
+  await go(0); assert.equal(now(), "success: Small enough to review in one go: 201 lines to read, not counting 2 generated lines and 1 file without text changes");
+});
+
+test("approvals are stored in less room when a PR has very many edits, and nothing is lost", async () => {
+  const many = (n: number, f = (i: number) => `x${i} = ${i}\n`) => Array.from({ length: n * 9 }, (_, i) => (i % 9 ? `k${i}\n` : f(i))).join("");
+  const go = (n: number) => { const c = change({ "a.txt": many(n) }, { "a.txt": many(n, (i) => `y${i} = ${i}\n`), "b.txt": "b\n" }); return snapshot(c, [{ title: "A", purpose: "", risk: "low", reason: "", units: c.units.filter((u) => u.path === "a.txt").map((u) => u.id) }, { title: "B", purpose: "", risk: "low", reason: "", units: c.units.filter((u) => u.path === "b.txt").map((u) => u.id) }]); };
+  const r = approve(go(800), [1], "sam", at(1)), state = { by: "x", shown: at(0), last: 1 };
+  const moved = { ...r, approvals: [...approve(r, [2], "ann", at(2), "no").approvals.map((m) => (m.path === "a.txt" ? { ...m, at: m.at + 3, blob: "older" } : m)), { ...r.approvals[0], print: "gone" }] };
+  for (const review of [r, moved, { ...r, approvals: [] }]) assert.deepEqual(unpack(pack({ ...state, review }, true)), { ...state, review });
+  assert.ok(pack({ ...state, review: moved }).length > 65_000); assert.ok(pack({ ...state, review: moved }, true).length < 50_000);
 });
