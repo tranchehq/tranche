@@ -182,7 +182,7 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   const r = await analyze(src, { url, before: review, reuse: !!review && (!!by || review.approvals.length > 0), to: { ai: "none" }, cfg, log });
   // Lock files and other generated code can make a small change look big.
   const lines = r.rows.reduce((a, x) => a + x.toReview, 0);
-  if (!review && !asked && lines < minLines!) { await tell("success", `Small enough to review in one go: ${lines} lines to read`, src.head); return "too small to split"; }
+  if (!review && !asked && lines < minLines!) { await tell("success", `Small enough to review in one go: ${lines} line${lines === 1 ? "" : "s"} to read`, src.head); return "too small to split"; }
   const next = snapshot(r.c, r.plan.pieces, r.approvals), key = (x: Review) => JSON.stringify([x.head, x.pieces.map((p) => p.edits.map((e) => e.print))]);
   const state: State = { review: next, by, shown: old && !changedBy && key(old.review) === key(next) ? old.shown : now().toISOString(), last };
   const body = render(r, url, state, notes, mergeCheck);
