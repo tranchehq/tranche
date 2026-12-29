@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { utf8 } from "./git.ts";
 import { movedLines, type Generated } from "./kinds.ts";
-import { langOf, reliesOn } from "./langs.ts";
+import { reliesOn } from "./langs.ts";
 import { linker } from "./links.ts";
 import type { Piece } from "./plan.ts";
 import { isTest } from "./risk.ts";
@@ -28,7 +28,8 @@ export function splitByFile(c: Change, generated = new Map<string, Generated>())
   // A test goes with the file it's named after, or else with the only changed file it uses.
   for (const p of paths.filter((q) => !generated.has(q) && isTest(q))) {
     const used = [...(uses.get(p) ?? [])].filter((o) => own.includes(o));
-    join(p, closest(p, own.filter((o) => stem(o) === stem(p) && langOf(o) === langOf(p))) ?? (used.length === 1 ? used[0] : undefined));
+    const same = own.filter((o) => stem(o) === stem(p)), kind = (o: string) => posix.extname(o).replace(/^\.[mc]?[jt]sx?$/, ".js");
+    join(p, closest(p, same.filter((o) => used.includes(o))) ?? closest(p, same.filter((o) => kind(o) === kind(p))) ?? (used.length === 1 ? used[0] : undefined));
   }
   // What a tool wrote goes with what it was probably made from: a lock file with its manifest, a snapshot with its test.
   for (const p of paths.filter((q) => generated.has(q))) {

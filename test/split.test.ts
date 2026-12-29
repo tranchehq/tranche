@@ -24,6 +24,11 @@ test("without AI, a file stays with its tests and comes after what it relies on"
   assert.deepEqual(await split({ "go.mod": "module m\n" }, { "a/a.go": 'package a\n\nimport "m/z"\n\nfunc A() int { return z.B() }\n' + many(200, "a"), "z/z.go": "package z\n\nfunc B() int { return 1 }\n" + many(200, "z") }), [["z/z.go"], ["a/a.go"]]);
 });
 
+test("without AI, a test goes with the code it uses, not with another file of the same name", async () => {
+  assert.deepEqual(await split({ x: "" }, { "act.yml": "a: 1\n", "src/act.ts": "export const b = 1;\n" + many(290, "a"), "test/act.test.ts": 'import { b } from "../src/act.js";\nb;\n' }), [["act.yml"], ["src/act.ts", "test/act.test.ts"]]);
+  assert.deepEqual(await split({ x: "" }, { "act.yml": "a: 1\n", "src/act.ts": many(290, "a"), "test/act.test.ts": "1;\n" }), [["act.yml"], ["src/act.ts", "test/act.test.ts"]], "by its name and kind when it imports nothing");
+});
+
 test("without AI, a file is only deleted once nothing uses it", async () => {
   const old = "export const b = 1;\n" + many(200, "old");
   assert.deepEqual(await split({ "a/old.ts": old, "z/use.ts": 'import { b } from "../a/old.js";\nb;\n' + many(200, "u") }, { "a/old.ts": null, "z/use.ts": many(200, "new") }), [["z/use.ts"], ["a/old.ts"]]);
