@@ -11,19 +11,21 @@ const BOT = { login: "github-actions[bot]", type: "Bot" }, T0 = Date.parse("2026
 /** A pretend GitHub holding one PR, two files, and whatever people comment. */
 function world() {
   const c = change({ "k.txt": "k\n" }, { "a.py": L("a"), "b.py": L("b") });
-  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined };
+  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined, check: false, statuses: [] as any[], twins: [] as any[], ref: "fix", broken: false };
   const api: Api = async (method, path, body: any) => {
     if (path.endsWith("/permission")) return { permission: { sam: "write", ann: "admin", dev: "write" }[path.split("/").at(-2)!] ?? "read" };
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
     if (path === "/graphql") return w.editor === "broken" ? { errors: [{ message: "no" }] } : { data: { node: { editor: w.editor } } };
+    if (path.includes("/statuses/")) return void w.statuses.push({ sha: path.split("/").at(-1), ...body });
+    if (path.includes("/pulls?")) return w.twins.slice((Number(path.split("page=").at(-1)) - 1) * 100).slice(0, 100);
     if (method === "PATCH") return void (w.comments.find((x) => path.endsWith(`/${x.id}`)).body = body.body);
     if (method === "POST") return void w.comments.push({ id: 1000 + w.comments.length, node_id: "n", body: body.body, user: BOT, created_at: at(w.clock), updated_at: at(w.clock) });
     if (path.includes("/comments?")) return path.endsWith("page=1") ? w.comments : [];
-    return { state: "open", user: { login: "dev" }, draft: w.draft, additions: 400, deletions: 0 };
+    return { state: "open", user: { login: "dev" }, draft: w.draft, additions: 400, deletions: 0, head: { sha: w.head, ref: w.ref } };
   };
   const plan = (order = ["u1", "u2"]) => planComment(snapshot(c, order.map((u) => ({ title: `Piece ${u}`, purpose: "p", risk: "low", reason: "r", units: [u] }))));
   const say = (login: string, body: string, s: number, more = {}) => w.comments.push({ id: 1000 + w.comments.length, body, user: { login, type: "User" }, created_at: at(s), updated_at: at(s), ...more });
-  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, minLines: w.minLines, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => ({ repo: c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }) }); };
+  const go = (s: number) => { w.clock = s; return run({ api, repo: "o/r", number: 1, minLines: w.minLines, mergeCheck: w.check, now: () => new Date(T0 + s * 1000), log() {}, fetch: () => { if (w.broken) throw new Error("boom"); return { repo: w.c.repo, base: w.base, head: w.head, title: "t", label: "r-1" }; } }); };
   const push = (files: Record<string, string>) => {
     git(c.repo, ["read-tree", c.head]);
     for (const [p, s] of Object.entries(files)) git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${p}`]);
@@ -108,12 +110,12 @@ test("a plan can't leave edits out or bring its own approvals", async () => {
 
 test("commands, hidden state and outside text are read strictly", () => {
   assert.deepEqual(parseCommand("/tranche approve 1, 3"), { kind: "approve", numbers: [1, 3] });
-  assert.deepEqual(parseCommand(" /tranche \n")?.kind, "run");
+  assert.deepEqual(parseCommand("/tranche \n")?.kind, "run");
   assert.deepEqual(parseCommand("/tranche changes 1, 3: fix 2 things"), { kind: "changes", numbers: [1, 3], said: "fix 2 things" });
   assert.deepEqual(parseCommand("/tranche changes 2\nwhy\nnot"), { kind: "changes", numbers: [2], said: "why\nnot" });
   for (const [s, numbers] of [["1-3", [1, 2, 3]], ["1 - 2, 4", [1, 2, 4]], ["#1, #2 and 4", [1, 2, 4]], ["1 & 2", [1, 2]]] as const) assert.deepEqual(parseCommand(`/tranche approve ${s}`), { kind: "approve", numbers }, s);
   assert.deepEqual(parseCommand("/tranche changes 1 because 2 is wrong"), { kind: "changes", numbers: [1], said: "because 2 is wrong" }); assert.deepEqual(parseCommand("/tranche changes 2 10ms is slow"), { kind: "changes", numbers: [2], said: "10ms is slow" });
-  for (const s of ["please /tranche", "> /tranche approve 1", "/tranches"]) assert.equal(parseCommand(s), undefined, s);
+  for (const s of ["please /tranche", " /tranche approve 1", "\n/tranche approve 1", "> /tranche approve 1", "/tranches"]) assert.equal(parseCommand(s), undefined, s);
   // Anything else gets an answer, so nobody thinks it was counted.
   for (const s of ["/tranche approve", "/tranche approve all", "/tranche approve 3-1", "/tranche approve 1 but not 2", "/tranche approve 1\nnot really", "/tranche changes", "/tranche changes: 1", "/tranche undo 1", "/tranche plan\nhello"]) assert.equal(parseCommand(s)?.kind, "unknown", s);
   const t0 = Date.now(); parseCommand("/tranche approve 1" + " ".repeat(60_000) + "x"); parseCommand("/tranche changes " + "1 ".repeat(30_000) + "-"); assert.ok(Date.now() - t0 < 2000, "a strange comment doesn't take long");
@@ -177,4 +179,62 @@ test("a split without AI is made again after a push until someone decides someth
   say("sam", "/tranche approve 1", 60); await go(61); assert.match(report(), /1 of 3 pieces approved/); assert.equal(hasPlan(report(), true), true);
   push({ "c.py": L("c"), "d.py": L("d") }); await go(80); assert.match(report(), /1 of 4 pieces approved/); assert.match(report(), /Added since this PR was split/);
   say("dev", plan(), 90); await go(91); assert.match(report(), /Split shared by dev/); assert.match(report(), /✅ Approved/, "the approval of the same edits is kept");
+});
+
+const checked = () => { const x = world(); x.w.comments.length = 0; x.w.check = true; x.w.minLines = 300; return { ...x, now: () => { const s = x.w.statuses.at(-1); assert.equal(s.sha, x.w.head); assert.equal(s.context, "Tranche"); return `${s.state}: ${s.description}`; } }; };
+
+test("the merge check turns green only when every piece is approved, and a push takes that back", async () => {
+  const { w, say, go, push, now, report } = checked();
+  await go(0); assert.equal(now(), "pending: 0 of 2 pieces approved"); assert.match(report(), /check turns green when every piece/);
+  say("dev", "/tranche approve 1 2", 60); await go(61); assert.equal(now(), "pending: 0 of 2 pieces approved");
+  say("sam", "/tranche approve 1", 120); say("ann", "/tranche changes 2: no", 121); await go(122); assert.equal(now(), "failure: 1 of 2 pieces approved, 1 needs changes");
+  say("sam", "/tranche approve 2", 180); await go(181); assert.equal(now(), "success: 2 of 2 pieces approved");
+  push({ "b.py": L("b", " + 1") }); await go(240); assert.equal(now(), "pending: 1 of 2 pieces approved");
+  say("ann", "/tranche approve 2", 300); await go(301); assert.match(now(), /^success/);
+  w.comments = w.comments.filter((x) => x.created_at !== at(300)); await go(360); assert.equal(now(), "pending: 1 of 2 pieces approved");
+});
+
+test("small PRs pass the merge check by the real line count, and drafts wait", async () => {
+  const { w, go, now, push } = checked(); w.minLines = 401;
+  assert.equal(await go(0), "too small to split"); assert.equal(now(), "success: Small PR: 400 lines to read"); assert.equal(w.comments.length, 0);
+  // GitHub still says 400 lines here.
+  push({ "c.py": L("c") }); assert.equal(await go(60), "posted"); assert.match(now(), /^pending: 0 of 3/);
+  const d = checked(); d.w.draft = true; assert.equal(await d.go(0), "no plan shared yet"); assert.match(d.now(), /^pending: Waiting until this draft/);
+  d.w.draft = false; d.w.head = d.w.base; await d.go(60); assert.equal(d.now(), "success: This PR changes nothing");
+});
+
+test("a green merge check can't be borrowed from another PR or outlive a failed run", async () => {
+  const { w, go, now, say } = checked(); w.minLines = 1000; const twin = { number: 7, state: "open", head: { sha: w.head } };
+  w.twins = [twin]; await go(0); assert.match(now(), /^pending: #7 has the same commits/);
+  w.twins = [...Array.from({ length: 99 }, () => ({ ...twin, head: { sha: "other" } })), { ...twin, number: 1 }]; await go(1); assert.match(now(), /^success/);
+  w.twins.push(twin); await go(2); assert.match(now(), /^pending: #7/);
+  w.twins = []; for (const [ref, want] of [["deadbeef1", /^pending: This branch is named/], ["add-face", /^success/]] as const) { w.ref = ref; await go(3); assert.match(now(), want); }
+  w.broken = true; await assert.rejects(go(2), /boom/); assert.match(now(), /^error/); assert.match(w.statuses.at(-2).description, /Reading the latest/); assert.equal(w.statuses.at(-2).state, "pending");
+  const off = world(); await off.go(0); off.say("sam", "/tranche approve 1 2", 60); await off.go(61); assert.equal(off.w.statuses.length, 0);
+});
+
+test("what a small PR leaves out of its line count is said", async () => {
+  const { go, now, push } = checked(); push({ "a.py": "a = 1\n", "x.wasm": "\0\0", "package-lock.json": "{\n}\n" });
+  await go(0); assert.equal(now(), "success: Small PR: 201 lines to read, not counting 2 generated lines and 1 file without text changes");
+  const block = Array.from({ length: 30 }, (_, i) => `value_${i} = compute(${i}, "some text")\n`).join(""), bin = (x: string) => Buffer.from("\0" + "abcdefgh\n".repeat(400) + x);
+  const x = checked(), c = change({ "a.py": `one = 1\n${block}`, "b.py": "two = 2\n", "old.bin": bin("1"), "same.bin": bin("same") }, { "a.py": "one = 1\n", "b.py": `two = 2\n${block}`, "old.bin": null, "new.bin": bin("2"), "same.bin": null, "moved.bin": bin("same") });
+  Object.assign(x.w, { c, base: c.base, head: c.head }); await x.go(0); assert.equal(x.now(), "success: Small PR: 0 lines to read, not counting 30 moved lines and 1 file without text changes");
+});
+
+test("approvals are stored in less room when a PR has very many edits, and nothing is lost", async () => {
+  const many = (n: number, f = (i: number) => `x${i} = ${i}\n`) => Array.from({ length: n * 9 }, (_, i) => (i % 9 ? `k${i}\n` : f(i))).join("");
+  const go = (n: number) => { const c = change({ "a.txt": many(n) }, { "a.txt": many(n, (i) => `y${i} = ${i}\n`), "b.txt": "b\n" }); return snapshot(c, [{ title: "A", purpose: "", risk: "low", reason: "", units: c.units.filter((u) => u.path === "a.txt").map((u) => u.id) }, { title: "B", purpose: "", risk: "low", reason: "", units: c.units.filter((u) => u.path === "b.txt").map((u) => u.id) }]); };
+  const r = approve(go(800), [1], "sam", at(1)), state = { by: "x", shown: at(0), last: 1 };
+  const moved = { ...r, approvals: [...approve(r, [2], "ann", at(2), "no").approvals.map((m) => (m.path === "a.txt" ? { ...m, at: m.at + (m.at > 3000 ? 5 : 3), blob: "older" } : m)), { ...r.approvals[0], print: "gone" }] };
+  for (const review of [r, moved, { ...r, approvals: [] }]) assert.deepEqual(unpack(pack({ ...state, review }, true)), { ...state, review });
+  assert.ok(pack({ ...state, review: moved }).length > 65_000); assert.ok(pack({ ...state, review: moved }, true).length < 50_000);
+});
+
+test("a PR with very many edits can still be approved, and one with too many says so", async () => {
+  const many = (n: number, to = "x") => Array.from({ length: n * 9 }, (_, i) => (i % 9 ? `k${i}\n` : `${to}${i} = ${i}\n`)).join("");
+  const { w, say, go, push, now } = checked(); push({ "a.txt": many(700) }); w.base = w.head; push({ "a.txt": many(700, "y") });
+  await go(0); assert.equal(now(), "pending: 0 of 1 piece approved"); say("sam", "/tranche approve 1", 60); await go(61); assert.equal(now(), "success: 1 of 1 piece approved");
+  push({ "a.txt": many(700, "y").replace("y0 = 0", "y0 = 1") }); await go(120); assert.equal(now(), "pending: 0 of 1 piece approved"); say("sam", "/tranche approve 1", 180); await go(181); assert.match(now(), /^success/);
+  w.head = w.base; await go(240); assert.equal(now(), "success: This PR changes nothing"); assert.ok(w.comments.every((x) => x.body.length <= 65_000));
+  const big = checked(); big.push({ "a.txt": many(1500) }); big.w.base = big.w.head; big.push({ "a.txt": many(1500, "y") }); await assert.rejects(big.go(0), /too many separate edits/); assert.match(big.now(), /^error: This PR has too many separate edits.*smaller PRs/);
 });

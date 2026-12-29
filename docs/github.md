@@ -36,6 +36,57 @@ jobs:
 
 `min-lines` is how many lines to review a PR needs before Tranche splits it by itself. Generated files don't count, and drafts wait until they're ready. Without `min-lines`, Tranche waits until someone shares a split or comments `/tranche`.
 
+## Block merging until every piece is approved
+
+This adds a check named **Tranche** to PRs. It turns green when each piece is approved, and a push that changes a piece sets it back to waiting. PRs smaller than `min-lines` pass by themselves, and the check says how much it left out of that count, such as generated lines, moved lines or images.
+
+1. Use this as the whole workflow file instead:
+
+   ```yaml
+   name: Tranche
+
+   on:
+     pull_request_target:
+       types: [opened, synchronize, reopened, ready_for_review, edited]
+     issue_comment:
+       types: [created, edited, deleted]
+
+   permissions:
+     contents: read
+     pull-requests: write
+     statuses: write
+
+   jobs:
+     review-plan:
+       if: github.event_name == 'pull_request_target' || (github.event.issue.pull_request && (startsWith(github.event.comment.body, '/tranche') || startsWith(github.event.changes.body.from, '/tranche')))
+       runs-on: ubuntu-latest
+       timeout-minutes: 15
+       concurrency:
+         group: tranche-${{ github.event.pull_request.number || github.event.issue.number }}
+       steps:
+         - uses: tranchehq/tranche@main
+           with:
+             min-lines: 300
+             merge-check: true
+   ```
+
+   `pull_request_target` lets Tranche update the check on PRs from forks too. It gives the workflow write access on them, so **never add a step here that checks out or runs a PR's code.** Tranche only reads it.
+
+2. Open a PR, so GitHub learns the check's name. Then, in the repository's settings, add a branch rule for your main branch, turn on **Require status checks to pass**, and add **Tranche**.
+
+3. PRs that were already open have no check yet. Push to them or edit their title to start it. The same goes for PRs opened and commits pushed by a workflow using `GITHUB_TOKEN`, because GitHub doesn't start other workflows for those.
+
+Before you turn it on:
+
+- For private repositories, GitHub only offers required checks on its paid plans. Without that, the check still shows but doesn't block anything.
+- You need at least two people with write access, because nobody can approve their own PR.
+- Once a PR has been split, it needs approvals even if it gets smaller later. Commenting `/tranche` on a small PR splits it too.
+- GitHub keeps checks on commits. If two open PRs end in the same commit, such as one fix going to two branches, both wait until one is closed. Give the second one its own commit instead. Anyone who can open a PR can cause this, so close PRs that only copy another one.
+- Until Tranche starts, usually within a minute, an old green check can still show after someone deletes an approval or changes the PR's target branch. If GitHub can't start the run at all, it stays that way, so look at the Actions tab if something seems off.
+- A PR with many hundreds of separate edits can be too big for Tranche to keep track of. The check says so, and stays red until the PR is split.
+- It doesn't work with GitHub's merge queue yet.
+- It stops people from skipping a review by accident. It can't stop someone with write access who sets out to fake it, because GitHub lets them set checks and change workflows.
+
 ## Add an AI's notes
 
 This replaces the split by file. Approvals of the same edits are kept.
@@ -55,7 +106,7 @@ tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
 
 To take a decision back, delete the comment that made it. If Tranche can't read a command, the plan says so. Don't write anything after the numbers of an approval: it could be a condition, so it isn't counted.
 
-GitHub doesn't let Tranche comment by itself on PRs from forks or Dependabot. Comment `/tranche` to start, and again after a push.
+GitHub doesn't let Tranche comment by itself on PRs from forks or Dependabot. Comment `/tranche` to start, and again after a push. With the [merge check](#block-merging-until-every-piece-is-approved) on, it can.
 
 ## Share AI splits automatically
 
@@ -81,12 +132,12 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 - An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
 - The latest decision on a piece counts. If someone approves a piece after a teammate asked for changes, the plan says so.
 - Edited comments don't count. If someone edits or deletes the comment they approved with, that approval stops counting the next time the plan updates.
-- It doesn't replace GitHub's own approval, and it doesn't block merging.
+- It doesn't replace GitHub's own approval. It blocks merging only if you [turn that on](#block-merging-until-every-piece-is-approved).
 
 ## Safety
 
 - Tranche reads the PR's changes but never runs its code. Splitting sends them to the AI you choose, including when `watch` does it.
-- It needs permission to read code and to comment on pull requests, and nothing else.
+- It needs permission to read code and to comment on pull requests. The merge check also needs permission to set statuses. It needs nothing else.
 - A shared plan's wording comes from whoever shared it, and the plan shows their name. Tranche checks the edits itself, so a plan can't hide any.
 - Approvals are stored inside Tranche's comment. If anyone else edits it, Tranche clears the approvals the next time it runs, and says who did it. Until then, the edited comment is what people see, so comment `/tranche` to check. Someone who can change the repository's workflows could still post as the same bot.
 
