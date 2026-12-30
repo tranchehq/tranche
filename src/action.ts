@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { codeName, git, utf8 } from "./git.ts";
+import { codeName, git, utf8, visible } from "./git.ts";
 import { analyze, BADGE, bugList, fetchPr, type Source } from "./report.ts";
 import { readConfig } from "./risk.ts";
-import { approve, describe, snapshot, unread, UNRATED, type Review } from "./review.ts";
+import { approve, describe, orphans, snapshot, unread, UNRATED, type Review } from "./review.ts";
 
 /** Everything Tranche remembers about a PR. It travels inside Tranche's own comment, so there is no server. */
 type State = { review: Review; /** Who shared the split. Empty when Tranche made it by itself, by file. */ by: string; /** When the current pieces were first shown. */ shown: string; /** Newest command already handled. */ last: number };
@@ -83,7 +83,7 @@ export function parseCommand(body: string): Command | undefined {
 }
 
 /** Text from the AI or the PR can't ping people, link anywhere or add its own formatting. Code spans stay. */
-export const safe = (s: string) => s.replace(/\s+/g, " ").split(/(`[^`]+`)/).map((t, i) => (i % 2 ? t.replaceAll("|", "\\|")
+export const safe = (s: string) => visible(s.replace(/\s+/g, " ")).split(/(`[^`]+`)/).map((t, i) => (i % 2 ? t.replaceAll("|", "\\|")
   : t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replace(/[\\[\]*_~`|!]/g, "\\$&").replace(/@(?=\w)/g, "@<!-- -->").replace(/#(?=\d)/g, "#<!-- -->").replaceAll("://", ":<!-- -->//").replace(/www\./gi, "www<!-- -->."))).join("");
 
 type Result = Awaited<ReturnType<typeof analyze>>;
@@ -101,7 +101,7 @@ export function render(r: Result, url: string, state: State, notes: string[], me
     ...notes.flatMap((n) => [`> ${n}`, ""]),
     "| | Piece | Lines | Care | Status |", "| --- | --- | --- | --- | --- |",
     ...rows.map((x, i) => `| ${i + 1} | ${safe(x.title)} | ${x.review?.state === "changed" ? `${unread(x.review)} new of ${x.toReview}` : x.toReview} | ${BADGE[x.level].replace(" review", "")} | ${STATE[x.review?.state ?? "unreviewed"]}${x.review?.asked && x.review.state === "changed" ? " after a request" : ""} |`), "",
-    ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map(codeName).join(", ")}`, ""] : []),
+    ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map(codeName).join(", ")}${mergeCheck && orphans(state.review).length ? ". Approving any piece confirms that this is fine." : ""}`, ""] : []),
     ...(r.review?.dropped ?? []).slice(0, 10).flatMap((d) => [`ℹ️ ${safe(d.piece)} was sent back, and it's no longer in the PR: ${d.paths.slice(0, 10).map(codeName).join(", ")}`, ""]),
     ...(detail >= 0 ? rows.flatMap((x, i) => [
       `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
@@ -190,7 +190,10 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
     if (comment.updated_at !== comment.created_at) { await no("the comment was edited. Please post a new one."); continue; }
     // GitHub's times are whole seconds, and nobody reads a report in ten of them.
     if (Date.parse(comment.created_at) < Date.parse(old.shown) + 10_000) { await no("the report changed around the same time. Please look again."); continue; }
-    try { review = approve(review, numbers, login, comment.created_at, cmd.kind === "changes" ? cmd.said : undefined); await react("+1"); } catch (e) { await no((e as Error).message); }
+    try { review = approve(review, numbers, login, comment.created_at, cmd.kind === "changes" ? cmd.said : undefined);
+      // The plan they approved said which approved edits are gone, so that has been seen now.
+      if (mergeCheck && cmd.kind === "approve") { const seen = new Set(orphans(review)); review = { ...review, approvals: review.approvals.filter((a) => !seen.has(a)) }; }
+      await react("+1"); } catch (e) { await no((e as Error).message); }
   }
 
   if (!review && !asked && !big) { await wait(); return "no plan shared yet"; }
@@ -223,7 +226,8 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   const body = render(r, url, state, notes, mergeCheck);
   if (mine) await api("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body }); else await api("POST", `/repos/${repo}/issues/${number}/comments`, { body });
   const all = r.rows.length, done = r.rows.filter((x) => x.review?.state === "approved").length, sent = r.rows.filter((x) => x.review?.state === "waiting").length;
-  await tell(done === all ? "success" : sent ? "failure" : "pending", `${done} of ${all} piece${all === 1 ? "" : "s"} approved${sent ? `, ${sent} need${sent === 1 ? "s" : ""} changes` : ""}`, src.head);
+  if (done === all && orphans(next).length) await tell("pending", "An approved piece was taken out. To confirm that, comment /tranche approve 1", src.head);
+  else await tell(done === all ? "success" : sent ? "failure" : "pending", `${done} of ${all} piece${all === 1 ? "" : "s"} approved${sent ? `, ${sent} need${sent === 1 ? "s" : ""} changes` : ""}`, src.head);
   log(`${all} pieces, ${done} approved`);
   return mine ? "updated" : "posted";
 }

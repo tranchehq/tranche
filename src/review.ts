@@ -126,6 +126,22 @@ export function regroup(c: Change, r: Review): Piece[] {
   return extra.length ? [...kept, { title: ADDED, purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: UNRATED, units: extra }] : kept;
 }
 
+/** After a new split, edits that were read and then taken out still belong to a piece that no longer exists. They move to the one holding the rest of it, or nothing would show that they're gone. */
+export function rehome(c: Change, pieces: Piece[], approvals: Mark[]): Mark[] {
+  const es = edits(c), unit = new Map(c.units.map((u) => [u.id, u])), now = new Map<string, string>(), titles = new Set(pieces.map((p) => p.title)), to = new Map<string, string | undefined>();
+  for (const p of pieces) for (const id of p.units) now.set(es.get(id)!.print, p.title);
+  for (const old of new Set(approvals.map((a) => a.piece))) if (!titles.has(old)) {
+    const mine = approvals.filter((a) => a.piece === old), paths = new Set(mine.map((a) => a.path)), left = mine.flatMap((a) => now.get(a.print) ?? []);
+    const most = [...new Set(left)].sort((a, b) => left.filter((x) => x === b).length - left.filter((x) => x === a).length)[0];
+    to.set(old, most ?? pieces.find((p) => p.units.some((id) => paths.has(unit.get(id)!.path)))?.title);
+  }
+  // All of them move together, so the next new split can still tell where they belong.
+  return to.size ? approvals.map((a) => (to.get(a.piece) ? { ...a, piece: to.get(a.piece)! } : a)) : approvals;
+}
+
+/** Approved edits that were taken out along with their whole piece. No piece is left that could show it. */
+export const orphans = (r: Review): Mark[] => { const now = new Set(r.pieces.flatMap((p) => p.edits.map((e) => e.print))), titles = new Set(r.pieces.map((p) => p.title)); return r.approvals.filter((a) => a.asks === undefined && !now.has(a.print) && !titles.has(a.piece)); };
+
 /** One change in a file. `first` is how many lines are above it, and `count` how many it has now. */
 type Hunk = { head: string; body: string; first: number; count: number };
 const hunk = (text: string, from: number, count: number): Hunk => { const [, head, body] = text.match(/^(@@[^\n]*\n)?([\s\S]*)$/)!; return { head: head ?? "", body: body.endsWith("\n") ? body : body + "\n", first: count ? from - 1 : from, count }; };

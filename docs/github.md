@@ -82,6 +82,7 @@ Before you turn it on:
 - You need at least two people with write access, because nobody can approve their own PR.
 - Once a PR has been split, it needs approvals even if it gets smaller later. Commenting `/tranche` on a small PR splits it too.
 - GitHub keeps checks on commits. If two open PRs end in the same commit, such as one fix going to two branches, both wait until one is closed. Give the second one its own commit instead. Anyone who can open a PR can cause this, so close PRs that only copy another one.
+- If a push takes out a whole approved piece, the check waits until someone approves any piece again. The plan says which approved edits are gone.
 - Until Tranche starts, usually within a minute, an old green check can still show after someone deletes an approval or changes the PR's target branch. If GitHub can't start the run at all, it stays that way, so look at the Actions tab if something seems off.
 - A PR with many hundreds of separate edits can be too big for Tranche to keep track of. The check says so, and stays red until the PR is split.
 - It doesn't work with GitHub's merge queue yet.
@@ -129,6 +130,7 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 ## What counts as an approval
 
 - Only people with write access can share a plan, ask for one or approve, and nobody can approve their own PR.
+- Someone who pushes commits to another person's PR can still approve it, including their own part.
 - An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
 - The latest decision on a piece counts. If someone approves a piece after a teammate asked for changes, the plan says so.
 - Edited comments don't count. If someone edits or deletes the comment they approved with, that approval stops counting the next time the plan updates.
