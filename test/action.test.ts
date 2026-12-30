@@ -266,3 +266,19 @@ test("the merge check waits when a whole approved piece is taken out, until some
   say("dev", "/tranche approve 1", 180); await go(181); assert.match(now(), /^pending: An approved/);
   say("ann", "/tranche approve 1", 240); await go(241); assert.equal(now(), "success: 1 of 1 piece approved"); await go(242); assert.match(now(), /^success/);
 });
+
+test("approved code that reached the base branch another way wasn't taken out", async () => {
+  const { w, say, go, now, report } = checked(), c = w.c, tree = (from: string, drop: string, parent: string) => { git(c.repo, ["read-tree", from]); if (drop) git(c.repo, ["update-index", "--force-remove", drop]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", parent, "-m", "x"]).trim(); };
+  await go(0); say("sam", "/tranche approve 1 2", 60); await go(61); assert.match(now(), /^success/);
+  // Only b.py lands on main, and the PR is brought up to date with it.
+  git(c.repo, ["read-tree", c.base]); const id = git(c.repo, ["rev-parse", `${c.head}:b.py`]).trim(); git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${id},b.py`]);
+  const main = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim(); w.base = main; w.head = tree(c.head, "", main);
+  await go(120); assert.equal(now(), "success: 1 of 1 piece approved"); assert.doesNotMatch(report(), /no longer in the PR/);
+});
+
+test("approving again settles what was taken out, also without the merge check", async () => {
+  const { w, say, go, report } = checked(), c = w.c; w.check = false;
+  await go(0); say("sam", "/tranche approve 1 2", 60); await go(61);
+  git(c.repo, ["read-tree", c.head]); git(c.repo, ["update-index", "--force-remove", "b.py"]); w.head = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim();
+  await go(120); assert.match(report(), /no longer in the PR/); say("sam", "/tranche approve 1", 180); await go(181); assert.doesNotMatch(report(), /no longer in the PR/);
+});

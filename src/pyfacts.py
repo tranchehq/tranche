@@ -9,6 +9,7 @@ def facts(src):
     bound, loads, imports, star = set(dir(builtins)) | {"__file__", "__name__", "__path__", "__class__"}, set(), [], False
     uses, passes, runtime = [], [], False  # what it loads, and what others can get through it
     lazy = any(isinstance(n, ast.FunctionDef) and n.name == "__getattr__" for n in tree.body)  # names it makes up when asked
+    loaders = {"import_module", "__import__"} | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "importlib" for a in n.names if a.name == "import_module" and a.asname}
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
             for a in n.names:
@@ -18,7 +19,7 @@ def facts(src):
             for a in n.names:
                 use = {"level": n.level, "mod": n.module or "", "name": None if a.name == "*" else a.name}
                 uses.append(use); passes.append({**use, "as": None if a.name == "*" else a.asname or a.name})
-        elif isinstance(n, ast.Call) and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) in ("import_module", "__import__"):
+        elif isinstance(n, ast.Call) and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) in loaders:
             x = n.args[0] if n.args else None
             if isinstance(x, ast.Constant) and isinstance(x.value, str):
                 m = x.value.lstrip("."); uses.append({"level": len(x.value) - len(m), "mod": m, "name": None})

@@ -8,7 +8,7 @@ import { codeName, git, latin1, utf8, visible } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
 import { ADDED, advicePrompt, askFor, makePlan, readAgain, readPrompts, settle, shortened, type Advise, type Ask, type Read } from "./plan.ts";
-import { advised, describe, edits, followNames, outdated, regroup, rehome, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
+import { advised, describe, edits, followNames, landed, outdated, regroup, rehome, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { before as was, readChange } from "./units.ts";
@@ -78,7 +78,7 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
   need([...(reuse || ask ? [] : program(to)), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
   await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
   const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask ?? (to.ai === "none" ? undefined : askFor({ ...to, about: src.label })), log, generated);
-  const approvals = rehome(c, plan.pieces, before?.approvals ?? []);
+  const approvals = rehome(c, plan.pieces, landed(c, before?.approvals ?? []));
   /** Nobody has said what to check in this one. */
   const silent = (p: { reason: string }) => !p.reason.trim() || p.reason.includes(UNRATED), quiet = plan.pieces.every(silent);
 

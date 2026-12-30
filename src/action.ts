@@ -192,7 +192,7 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
     if (Date.parse(comment.created_at) < Date.parse(old.shown) + 10_000) { await no("the report changed around the same time. Please look again."); continue; }
     try { review = approve(review, numbers, login, comment.created_at, cmd.kind === "changes" ? cmd.said : undefined);
       // The plan they approved said which approved edits are gone, so that has been seen now.
-      if (mergeCheck && cmd.kind === "approve") { const seen = new Set(orphans(review)); review = { ...review, approvals: review.approvals.filter((a) => !seen.has(a)) }; }
+      if (cmd.kind === "approve") { const seen = new Set(orphans(review)); review = { ...review, approvals: review.approvals.filter((a) => !seen.has(a)) }; }
       await react("+1"); } catch (e) { await no((e as Error).message); }
   }
 

@@ -126,6 +126,15 @@ export function regroup(c: Change, r: Review): Piece[] {
   return extra.length ? [...kept, { title: ADDED, purpose: "Files that weren't in the PR when it was split into pieces.", risk: "medium", reason: UNRATED, units: extra }] : kept;
 }
 
+/** Leaves out approvals of files the base branch now has exactly as they were read. They reached it another way, so nothing was taken out. */
+export function landed(c: Change, approvals: Mark[]): Mark[] {
+  const open = new Set(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path])), away = approvals.filter((a) => a.asks === undefined && !open.has(a.path)), paths = [...new Set(away.map((a) => a.path))];
+  const there = new Map(paths.length ? git(c.repo, ["ls-tree", "-r", "-z", c.base, "--", ...paths.map(literal)]).split("\0").filter(Boolean).map((l) => [l.slice(l.indexOf("\t") + 1), l.split(/[ \t]/)[2]]) : []);
+  // The newest version somebody read is the one that counts.
+  const last = new Map(away.map((a) => [a.path, a.blob])), ok = new Set(paths.filter((p) => (there.get(p) ?? "0".repeat(last.get(p)!.length)) === last.get(p)));
+  return ok.size ? approvals.filter((a) => a.asks !== undefined || !ok.has(a.path)) : approvals;
+}
+
 /** After a new split, edits that were read and then taken out still belong to a piece that no longer exists. They move to the one holding the rest of it, or nothing would show that they're gone. */
 export function rehome(c: Change, pieces: Piece[], approvals: Mark[]): Mark[] {
   const es = edits(c), unit = new Map(c.units.map((u) => [u.id, u])), now = new Map<string, string>(), titles = new Set(pieces.map((p) => p.title)), to = new Map<string, string | undefined>();

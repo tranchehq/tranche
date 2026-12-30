@@ -59,3 +59,16 @@ test("only files that import the package, below the list, count", () => {
   assert.ok(uses("x.cs", "using Newtonsoft.Json.Linq;", "Directory.Packages.props", "Newtonsoft.Json")); assert.ok(!uses("x.cs", "using System;", "A.csproj", "Newtonsoft.Json"));
   assert.ok(uses("x.php", "use GuzzleHttp\\Client;", "composer.lock", "guzzlehttp/guzzle")); assert.ok(uses("x.php", "use Symfony\\Component\\HttpFoundation\\Request;", "composer.json", "symfony/http-foundation")); assert.ok(!uses("x.php", "use Symfony\\Component\\HttpFoundation\\Request;", "composer.json", "symfony/console"));
 });
+
+test("a package with other contents under the same version number counts as changed", () => {
+  const lock = (v: object) => JSON.stringify({ packages: { "node_modules/jose": { version: "4.0.0", ...v } } }), moved = (a: object, b: object) => movedPackages("package-lock.json", lock(a), lock(b)).join();
+  const npm = { resolved: "https://registry.npmjs.org/jose.tgz", integrity: "sha512-A" };
+  assert.equal(moved(npm, { ...npm, integrity: "sha512-B" }), "jose"); assert.equal(moved(npm, { resolved: "https://evil.example/jose.tgz" }), "jose", "a checksum that was taken out"); assert.equal(moved(npm, { resolved: "https://evil.example/jose.tgz", integrity: "sha1-C" }), "jose");
+  assert.equal(moved(npm, { ...npm, resolved: "https://mirror.example/jose.tgz" }), "", "the same contents from another place"); assert.equal(moved({ ...npm, integrity: "sha1-C" }, npm), "", "a better checksum"); assert.equal(moved(npm, npm), "");
+});
+
+test("a package list that can't be read isn't taken for one that didn't change", () => {
+  const a = `{"dependencies":{"jose":"^4.0.0"}}`, b = `{"dependencies":{"jose":"^5.0.0"}}`;
+  for (const bom of ["\uFEFF", "\xEF\xBB\xBF"]) { assert.deepEqual(movedPackages("package.json", bom + a, bom + b), ["jose"]); assert.deepEqual(movedPackages("package.json", a, bom + a), []); }
+  assert.deepEqual(movedPackages("package.json", a, "{ oops"), ["jose"]); assert.deepEqual(movedPackages("package.json", "{", "{ oops"), []);
+});
