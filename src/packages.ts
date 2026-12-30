@@ -18,7 +18,7 @@ const LISTS: [RegExp, Kind, (text: string) => Pair[]][] = [
   [/^package\.json$/, "js", (t) => { const j = JSON.parse(t); return [...["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((k) => Object.entries(j[k] ?? {}).map(([n, v]): Pair => [n, JSON.stringify(v)])), ...[j.overrides, j.resolutions, j.pnpm?.overrides].flatMap(overridden)]; }],
   [/^(package-lock|npm-shrinkwrap)\.json$/, "js", (t) => {
     // A package from a Git address keeps its version number when the commit changes.
-    const j = JSON.parse(t), ver = (v: any) => [v.version, ...(/^(git|https?:.*(github|gitlab|bitbucket|codeload))/.test(v.resolved ?? "") ? [v.resolved] : [])].join(" ");
+    const j = JSON.parse(t), ver = (v: any) => [[v.version, ...(/^(git|https?:.*(github|gitlab|bitbucket|codeload))/.test(v.resolved ?? "") ? [v.resolved] : [])].join(" "), v.integrity ?? "", v.resolved ?? ""].join("\0");
     return j.packages ? Object.entries<any>(j.packages).flatMap(([k, v]): Pair[] => { const n = k.split("node_modules/"); return n.length === 2 ? [[n[1], ver(v)]] : []; }) : Object.entries<any>(j.dependencies ?? {}).map(([n, v]) => [n, ver(v)]);
   }],
   [/^pnpm-lock\.yaml$/, "js", (t) => pairs(t, /^ +'?([^'\s:]+)'?:\n +specifier: .*\n +version: '?([^('\s]+)/gm)],
@@ -72,13 +72,26 @@ const listFor = (path: string) => LISTS.find(([re]) => (re.test(posix.basename(p
 /** Whether a file lists packages and their versions. What else it mentions isn't something it uses. */
 export const isPackageList = (path: string) => !!listFor(path);
 
+/** Whether two versions are the same package. Two npm downloads with one version number can still hold different code. */
+function same(a = [""], b = [""]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((x, i) => {
+    const [v, sum, from] = x.split("\0"), [w, sum2, from2] = b[i].split("\0"); if (v !== w) return false;
+    // A checksum of another kind, or none, says nothing by itself. Then the address has to be the same.
+    return sum && sum2 && sum.split("-")[0] === sum2.split("-")[0] ? sum === sum2 : from === from2 || (!from !== !from2 && !sum === !sum2);
+  });
+}
+
 /** The packages whose version differs between two texts of the same file. */
 export function movedPackages(path: string, old: string | null, now: string | null): string[] {
   const list = listFor(path); if (!list) return [];
   if (path.endsWith(".patch")) return old === now ? [] : [patched(path)];
   if (old === null || now === null) return [];
-  const read = (t: string) => { const m = new Map<string, Set<string>>(); for (const [n, v] of list[2](t.replaceAll("\r\n", "\n"))) m.set(n, (m.get(n) ?? new Set()).add(v)); return new Map([...m].map(([n, v]) => [n, [...v].sort().join()])); };
-  try { const a = read(old), b = read(now); return [...new Set([...a.keys(), ...b.keys()])].filter((n) => a.get(n) !== b.get(n)); } catch { return []; }
+  const read = (t: string) => { const m = new Map<string, Set<string>>(); for (const [n, v] of list[2](t.replace(/^(\uFEFF|\xEF\xBB\xBF)/, "").replaceAll("\r\n", "\n"))) m.set(n, (m.get(n) ?? new Set()).add(v)); return new Map([...m].map(([n, v]) => [n, [...v].sort()])); };
+  const attempt = (t: string) => { try { return read(t); } catch { return undefined; } }, a = attempt(old), b = attempt(now);
+  // If only one of them can be read, any package in it might have changed.
+  if (!a || !b) return [...(a ?? b ?? new Map<string, string[]>()).keys()];
+  return [...new Set([...a.keys(), ...b.keys()])].filter((n) => a.has(n) !== b.has(n) || !same(a.get(n), b.get(n)));
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

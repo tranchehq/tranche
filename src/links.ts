@@ -13,7 +13,8 @@ export type Links = { uses: Use[]; passes: (Use & { as: string | null })[]; /** 
 
 const JS = /\.[mc]?[jt]sx?$/, PAGE = /\.(vue|svelte|astro)$/, CODE = /\.([mc]?[jt]sx?|vue|svelte|astro)$/;
 const RUNTIME = "loads code by a name that's only known when it runs";
-const ALIAS = /^([@~]\/|#)/;
+/** Names no package can have, so the project has to say what they mean. */
+const ALIAS = /^([@~]\/|#|@[^/]*$)/;
 
 function jsLinks(path: string, src: string): Links {
   if (PAGE.test(path)) src = [...src.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).concat(path.endsWith(".astro") ? src.match(/^\s*---\r?\n([\s\S]*?)\n---/)?.[1] ?? [] : []).join("\n;\n");
@@ -44,7 +45,7 @@ function jsLinks(path: string, src: string): Links {
   const walk = (n: ts.Node, shown: string | null | undefined): void => {
     if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isImportEqualsDeclaration(n)) return top(n);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) { const o = inside(n.initializer); if (o.length) held.set(n.name.text, o); }
-    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); if (ts.isIdentifier(d.name)) for (const x of new Set([...inside(d.initializer), ...from(d.initializer)])) sent.push([d.name.text, x]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
+    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); if (ts.isIdentifier(d.name)) for (const x of new Set([...inside(d.initializer), ...from(d.initializer)])) sent.push([d.name.text, x]); else for (const e of d.name.elements) if (ts.isBindingElement(e)) for (const x of from(d.initializer)) sent.push([ts.isIdentifier(e.name) ? e.name.text : "", x]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
     if (ts.isExportAssignment(n)) { for (const x of new Set([...inside(n.expression), ...from(n.expression)])) sent.push([n.isExportEquals ? "" : "default", x]); if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
     if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer) && ts.isIdentifier(n.initializer.expression) && n.initializer.expression.text === "require") {
       const mod = text(n.initializer.arguments[0]);
@@ -62,11 +63,20 @@ function jsLinks(path: string, src: string): Links {
         } else for (const x of from(n.right)) sent.push([to[1] ?? "", x]);
       }
     }
+    // `Object.assign(exports, x)`, `__exportStar(x, exports)` and `Object.defineProperty(exports, "a", { get })`, which compilers write too.
+    if (ts.isCallExpression(n) && n.arguments.some((a) => /^(module\.)?exports$/.test(a.getText(sf)))) {
+      const how = n.expression.getText(sf).split(".").at(-1)!, ids = (x: ts.Node): string[] => (ts.isIdentifier(x) ? [x.text] : ts.forEachChild(x, (c) => { found.push(...ids(c)); }) ?? []), found: string[] = [];
+      if (/^(assign|defineProperty|_*exportStar|_*reExport)$/.test(how)) {
+        shown = how === "defineProperty" ? text(n.arguments[1]) ?? null : null;
+        for (const a of n.arguments) found.push(...ids(a));
+        for (const x of new Set(found)) sent.push([shown ?? "", x]);
+      }
+    }
     if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
       const u = loaded(n.arguments[0]);
       if (!u) out.unsure = RUNTIME; else { out.uses.push(...u); if (shown !== undefined) out.passes.push(...u.map((x) => ({ ...x, as: shown! }))); }
     }
-    if (ts.isStringLiteralLike(n) && (n.text.startsWith("./") || n.text.startsWith("../") || ALIAS.test(n.text))) {
+    if (ts.isStringLiteralLike(n) && (n.text.startsWith("./") || n.text.startsWith("../") || (ALIAS.test(n.text) && !/^@[^/]*$/.test(n.text)))) {
       const star = n.text.indexOf("*"); out.uses.push({ mod: star < 0 ? n.text : n.text.slice(0, star), name: null, prefix: star >= 0, soft: true });
     }
     ts.forEachChild(n, (c) => walk(c, shown));
@@ -102,6 +112,8 @@ const add = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const at = m.get(k); if (at)
 export function linker(repo: string, head: string) {
   const text = new Map<string, string | null>(), known = new Map<string, Links>();
   let files: string[] | undefined, links: [string, string][] = [], here = new Map<string, string>(), configs: Config[] = [], packages: Package[] = [], outside = new Set<string>();
+  /** What a folder with its own package.json stands for. */
+  const mains = new Map<string, string[]>();
   const byKey = new Map<string, string[]>();
 
   const read = (paths: string[]) => {
@@ -120,14 +132,21 @@ export function linker(repo: string, head: string) {
     const own = files.filter((p) => !/(^|\/)node_modules\//.test(p)), cfg = own.filter((p) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(p)), pkg = own.filter((p) => /(^|\/)package\.json$/.test(p));
     read([...cfg, ...pkg]);
     const json = (p: string) => ts.parseConfigFileTextToJson(p, text.get(p) ?? "").config ?? {}, dirOf = (p: string) => (posix.dirname(p) === "." ? "" : posix.dirname(p));
-    for (const p of cfg) {
+    // A shared config in another folder works for the folder of the one that extends it.
+    const uses = new Map<string, Set<string>>(cfg.map((p) => [p, new Set([dirOf(p)])]));
+    for (const p of cfg) for (let at = [p], i = 0; at.length && i < 10; i++) {
+      at = at.flatMap((q) => strings(json(q).extends).filter((x) => /^\.\.?\//.test(x)).flatMap((x) => { const to = posix.join(dirOf(q), latin1(x)); return [to, to + ".json"].filter((t) => here.has(t)).slice(0, 1); }));
+      read(at); for (const q of at) uses.set(q, (uses.get(q) ?? new Set()).add(dirOf(p)));
+    }
+    for (const [p, dirs] of uses) for (const dir of dirs) {
       const o = json(p).compilerOptions; if (!o || typeof o !== "object") continue;
       const base = typeof o.baseUrl === "string" ? o.baseUrl : undefined, paths = Object.entries(o.paths ?? {}).map(([k, v]): [string, string[]] => [k, strings(v).map((t) => posix.join(dirOf(p), latin1(base ?? "."), latin1(t)))]);
-      if (base !== undefined || paths.length) configs.push({ dir: dirOf(p), base: base === undefined ? undefined : posix.join(dirOf(p), latin1(base)), paths });
+      if (base !== undefined || paths.length) configs.push({ dir, base: base === undefined ? undefined : posix.join(dirOf(p), latin1(base)), paths });
     }
     configs.sort((a, b) => b.dir.length - a.dir.length);
     for (const p of pkg) {
       const j = json(p); for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) for (const d of Object.keys(j[k] ?? {})) outside.add(d);
+      mains.set(dirOf(p), [j.source, j.main, j.module, j.types].flatMap(strings).map((x) => posix.join(dirOf(p), latin1(x))));
       if (typeof j.name !== "string" || !j.name || /(^|\/)(__)?(tests?|fixtures?|examples?|templates?)(__)?\//.test(p)) continue;
       const entries: Record<string, string[]> = { ".": [j.source, j.main, j.module, j.types].flatMap(strings) };
       if (j.exports && typeof j.exports === "object" && Object.keys(j.exports).some((k) => k.startsWith("."))) for (const [k, v] of Object.entries(j.exports)) entries[k] = [...(entries[k] ?? []), ...strings(v)];
@@ -140,7 +159,7 @@ export function linker(repo: string, head: string) {
   /** Where a path in the code could point. `sure` is false when nothing says what it means. */
   const places = (from: string, mod: string): { at: string[]; sure: boolean; within?: string } => {
     const m = latin1(mod.replace(/[?#].*$/, (x, i: number) => (i ? "" : x)));
-    if (/^\.\.?(\/|$)/.test(m)) return { at: [posix.join(posix.dirname(from), m)], sure: true };
+    if (/^\.\.?(\/|$)/.test(m)) { const to = posix.join(posix.dirname(from), m); return { at: [to, ...(mains.get(to.replace(/\/$/, "")) ?? [])], sure: true }; }
     // A build tool's own kind of import, like "worker:jobs/Proxy": what follows the colon is often a path.
     const own = /^(?!(?:node|bun|npm|jsr|data|https?|file|cloudflare):)[a-z][\w+.-]*:(.+)$/i.exec(m)?.[1];
     if (own) {
@@ -168,7 +187,7 @@ export function linker(repo: string, head: string) {
     }
     if (mod.startsWith("node:") || outside.has(mod.split("/").slice(0, mod.startsWith("@") ? 2 : 1).join("/"))) return { at: [], sure: true };
     // Nothing says where this points. Any file whose path ends the same way might be the one.
-    const rest = m.split("/").slice(1).join("/").replace(JS, "");
+    const rest = (/^@[^/]+$/.test(m) ? m.slice(1) : m.split("/").slice(1).join("/")).replace(JS, "");
     const same = rest ? (ALIAS.test(m) ? files!.concat(extra) : extra).filter((f) => CODE.test(f) && [...keys(f)].some((k) => k === rest || k.endsWith("/" + rest))) : [];
     return { at: same, sure: same.length > 0 || !ALIAS.test(m) };
   };
@@ -252,6 +271,12 @@ export function remapped(path: string, src: string, config: string, texts: () =>
   return jsLinks(path, utf8(src)).uses.some((u) => !/^\.\.?(\/|$)/.test(u.mod) && moved.some((k) => { const [x, y] = k.split("*"); return k !== "*" && (y === undefined ? u.mod === k : u.mod.startsWith(x) && u.mod.endsWith(y)); }));
 }
 
+/** The style sheets one loads. `@import` can name several, with or without quotes around an address. */
+const sheetsIn = (text: string, lines: boolean) => [...text.matchAll(lines ? /@(use|forward|import)\s+([^\n]*)/g : /@(use|forward|import)\s+([^;{}]*)/g)].flatMap(([, kind, rest]) => {
+  const all = [...rest.matchAll(/url\(\s*([^"'\s)]+)\s*\)|["']([^"'\n]+)["']/g)].map((m) => m[1] ?? m[2]);
+  return kind === "import" ? all.concat(lines ? rest.split(",").map((x) => x.trim()).filter((x) => /^[\w./-]+$/.test(x)) : []) : all.slice(0, 1);
+});
+
 const PROSE = /\.(mdx?|txt|rst|adoc|snap|lock|svg)$|(^|\/)(CHANGELOG|LICENSE)/i;
 /** Settings for tools that check or format code. The files they name are mostly ones to skip. */
 const IGNORES = /(^|\/)(\.?(eslint|prettier|oxfmt|oxlint|stylelint|biome|markdownlint|ruff|flake8|rubocop|golangci)[^/]*|\.[a-z]+ignore|\.gitattributes|CODEOWNERS)$/i;
@@ -263,7 +288,7 @@ export function named(path: string, src: string, others: string[]): string[] {
   // A package.json lists files it publishes, which isn't using them. Its scripts do run files.
   if (isPackageList(path)) try { text = JSON.stringify(JSON.parse(src).scripts ?? ""); } catch { return []; }
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const here = posix.dirname(path), sheets = /\.(s[ac]ss|less|css)$/.test(path) ? [...text.matchAll(/@(?:use|forward|import)\s+(?:\([^)]*\)\s*)?(?:url\(\s*)?["']([^"'\n]+)["']/g)].map((m) => m[1]) : [];
+  const here = posix.dirname(path), sheets = /\.(s[ac]ss|less|css)$/.test(path) ? sheetsIn(text, path.endsWith(".sass")) : [];
   const wide = /(^|\/)[jt]sconfig[^/]*\.json$/.test(path) ? [...text.matchAll(/"(\.\.?\/[^"\n]+)"/g)].map((m) => posix.join(here, m[1]) + ".json") : [];
   return others.filter((o) => {
     // Sass leaves out the ending and the underscore a file's name starts with.

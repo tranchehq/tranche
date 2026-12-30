@@ -8,7 +8,7 @@ import { codeName, git, latin1, utf8, visible } from "./git.ts";
 import { generatedFiles, movedLines } from "./kinds.ts";
 import { prepare } from "./langs.ts";
 import { ADDED, advicePrompt, askFor, makePlan, readAgain, readPrompts, settle, shortened, type Advise, type Ask, type Read } from "./plan.ts";
-import { advised, describe, edits, followNames, outdated, regroup, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
+import { advised, describe, edits, followNames, landed, outdated, regroup, rehome, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { before as was, readChange } from "./units.ts";
@@ -73,11 +73,12 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
   const c = readChange(src.repo, src.base, src.head);
   if (!c.units.length) throw new Error(url || !src.from ? "This PR changes nothing." : `there's nothing to review: ${src.from} has no changes.`);
   const size = (us: typeof c.units) => ({ add: us.reduce((a, u) => a + u.added, 0), del: us.reduce((a, u) => a + u.removed, 0) });
-  const before = saved && followNames(c, saved), all = size(c.units), generated = generatedFiles(c), approvals = before?.approvals ?? [];
+  const before = saved && followNames(c, saved), all = size(c.units), generated = generatedFiles(c);
   log(`${c.files.length} files, ${c.units.length} separate edits, +${all.add} -${all.del}; ${reuse && before ? "keeping the pieces you know" : "planning"}`);
   need([...(reuse || ask ? [] : program(to)), ...(c.files.some((f) => f.path.endsWith(".py")) ? ["python3" as const] : [])]);
   await prepare(c.files.flatMap((f) => [f.path, f.oldPath ?? f.path]));
   const plan = reuse && before ? settle(c, regroup(c, before), 0) : await makePlan(c, src.title, ask ?? (to.ai === "none" ? undefined : askFor({ ...to, about: src.label })), log, generated);
+  const approvals = rehome(c, plan.pieces, landed(c, before?.approvals ?? []));
   /** Nobody has said what to check in this one. */
   const silent = (p: { reason: string }) => !p.reason.trim() || p.reason.includes(UNRATED), quiet = plan.pieces.every(silent);
 

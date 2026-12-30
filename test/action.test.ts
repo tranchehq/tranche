@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { hasPlan, pack, parseCommand, planComment, run, safe, unpack, type Api } from "../src/action.ts";
 import { git } from "../src/git.ts";
 import { approve, snapshot } from "../src/review.ts";
+import { readChange } from "../src/units.ts";
 import { change } from "./helper.ts";
 
 const L = (n: string, x = "") => Array.from({ length: 200 }, (_, i) => `${n}${i} = ${i}${i === 5 ? x : ""}\n`).join("");
@@ -237,4 +238,47 @@ test("a PR with very many edits can still be approved, and one with too many say
   push({ "a.txt": many(700, "y").replace("y0 = 0", "y0 = 1") }); await go(120); assert.equal(now(), "pending: 0 of 1 piece approved"); say("sam", "/tranche approve 1", 180); await go(181); assert.match(now(), /^success/);
   w.head = w.base; await go(240); assert.equal(now(), "success: This PR changes nothing"); assert.ok(w.comments.every((x) => x.body.length <= 65_000));
   const big = checked(); big.push({ "a.txt": many(1500) }); big.w.base = big.w.head; big.push({ "a.txt": many(1500, "y") }); await assert.rejects(big.go(0), /too many separate edits/); assert.match(big.now(), /^error: This PR has too many separate edits.*smaller PRs/);
+});
+
+test("sharing a new split can't hide that an approved edit was taken out", async () => {
+  const old = "def ok(u):\n    return u.admin\n", safe = "def ok(u):\n    if u.banned:\n        return False\n    return u.admin\n";
+  for (const more of ["", "last = 1\n"]) {
+    const x = checked(), c = change({ "auth.py": old, "k.txt": "k\n" }, { "a.txt": L("a"), "auth.py": safe }), { w, say, go, now, report } = x; Object.assign(w, { c, base: c.base, head: c.head });
+    const plan = (title: string) => { const n = readChange(c.repo, w.base, w.head); return planComment(snapshot(n, [{ title, purpose: "p", risk: "low", reason: "r", units: n.units.map((u) => u.id) }])); };
+    const put = (files: Record<string, string>) => { git(c.repo, ["read-tree", c.head]); for (const [p, s] of Object.entries(files)) git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${p}`]); w.head = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim(); };
+    say("dev", plan("One"), -1); await go(0); say("sam", "/tranche approve 1", 60); await go(61); assert.match(now(), /^success/);
+    put({ "auth.py": old, "a.txt": L("a") + more }); await go(120); assert.match(now(), /^pending/);
+    say("dev", plan("Two"), 180); await go(181); assert.match(now(), /^pending/); assert.match(report(), /doesn't change this file any more/); await go(200); assert.match(now(), /^pending/);
+    say("dev", plan("Three"), 240); await go(241); assert.match(now(), /^pending/);
+    say("sam", "/tranche approve 1", 300); await go(301); assert.match(now(), /^success/); await go(302); assert.match(now(), /^success/);
+  }
+});
+
+test("a file name can't use hidden characters to look like another one", async () => {
+  const { w, go, report } = checked(), c = change({ "k.txt": "k\n" }, { "safe\u202Egnp.sh": L("a"), "b\u200Bc.txt": L("b") }); Object.assign(w, { c, base: c.base, head: c.head });
+  await go(0); assert.doesNotMatch(report(), /[\u202e\u200b]/); assert.match(report(), /safe<U\+202E>gnp\.sh/);
+});
+
+test("the merge check waits when a whole approved piece is taken out, until someone else confirms it", async () => {
+  const { w, say, go, now, report } = checked(), c = w.c, drop = () => { git(c.repo, ["read-tree", c.head]); git(c.repo, ["update-index", "--force-remove", "b.py"]); w.head = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim(); };
+  await go(0); say("sam", "/tranche approve 1 2", 60); await go(61); assert.match(now(), /^success/);
+  drop(); await go(120); assert.match(now(), /^pending: An approved piece was taken out/); assert.match(report(), /no longer in the PR: `b\.py`\. Approving any piece confirms/);
+  say("dev", "/tranche approve 1", 180); await go(181); assert.match(now(), /^pending: An approved/);
+  say("ann", "/tranche approve 1", 240); await go(241); assert.equal(now(), "success: 1 of 1 piece approved"); await go(242); assert.match(now(), /^success/);
+});
+
+test("approved code that reached the base branch another way wasn't taken out", async () => {
+  const { w, say, go, now, report } = checked(), c = w.c, tree = (from: string, drop: string, parent: string) => { git(c.repo, ["read-tree", from]); if (drop) git(c.repo, ["update-index", "--force-remove", drop]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", parent, "-m", "x"]).trim(); };
+  await go(0); say("sam", "/tranche approve 1 2", 60); await go(61); assert.match(now(), /^success/);
+  // Only b.py lands on main, and the PR is brought up to date with it.
+  git(c.repo, ["read-tree", c.base]); const id = git(c.repo, ["rev-parse", `${c.head}:b.py`]).trim(); git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${id},b.py`]);
+  const main = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim(); w.base = main; w.head = tree(c.head, "", main);
+  await go(120); assert.equal(now(), "success: 1 of 1 piece approved"); assert.doesNotMatch(report(), /no longer in the PR/);
+});
+
+test("approving again settles what was taken out, also without the merge check", async () => {
+  const { w, say, go, report } = checked(), c = w.c; w.check = false;
+  await go(0); say("sam", "/tranche approve 1 2", 60); await go(61);
+  git(c.repo, ["read-tree", c.head]); git(c.repo, ["update-index", "--force-remove", "b.py"]); w.head = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim();
+  await go(120); assert.match(report(), /no longer in the PR/); say("sam", "/tranche approve 1", 180); await go(181); assert.doesNotMatch(report(), /no longer in the PR/);
 });

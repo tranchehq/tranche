@@ -119,3 +119,29 @@ test("imports are followed through symbolic links", () => {
   const follow = linker(c.repo, git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim());
   for (const p of ["a.ts", "b.ts"]) assert.deepEqual([...follow([p], ["ui/select.ts"]).used.keys()], ["ui/select.ts"], p);
 });
+
+test("index files that hand things on in other ways are looked through", () => {
+  const at = (index: string, use = `const { pay } = require("./lib");`) => ({ "a.js": use, "lib/index.js": index, "lib/pay.js": "exports.pay = 1;" });
+  for (const [name, index] of Object.entries({
+    assign: `Object.assign(exports, require("./pay"));`, "assign with a name": `const p = require("./pay");\nObject.assign(module.exports, p);`, exportStar: `const tslib = require("tslib");\ntslib.__exportStar(require("./pay"), exports);`,
+    getter: `Object.defineProperty(exports, "pay", { enumerable: true, get: () => require("./pay").pay });`, "what TypeScript writes": `var pay_1 = require("./pay");\nObject.defineProperty(exports, "pay", { enumerable: true, get: function () { return pay_1.pay; } });`,
+    "taken apart": `import { api } from "./pay";\nexport const { pay } = api;`,
+  })) hits(name, at(index), "lib/pay.js");
+  misses("another name", at(`var pay_1 = require("./pay");\nObject.defineProperty(exports, "other", { get: function () { return pay_1.pay; } });`, `import { pay } from "./lib";`), "lib/pay.js");
+});
+
+test("a folder's package.json, a shared config elsewhere and a bare @name say where an import goes", () => {
+  hits("main", { "a.js": `require("./lib");`, "lib/package.json": `{"main":"./main.js"}`, "lib/main.js": "1" }, "lib/main.js");
+  const shared = { "src/a.ts": `import { x } from "$core";`, "src/core/index.ts": SELECT, "tsconfig.json": `{"extends":"./config/base"}` };
+  hits("extends", { ...shared, "config/base.json": `{"compilerOptions":{"baseUrl":"..","paths":{"$core":["src/core/index.ts"]}}}` }, "src/core/index.ts");
+  assert.doesNotThrow(() => follow({ ...shared, "config/base.json": `{"extends":"../tsconfig.json"}` }, ["src/core/index.ts"]), "two that extend each other");
+  hits("@name", { "src/a.js": `import { x } from "@core";`, "src/core/index.js": "1" }, "src/core/index.js");
+  assert.equal(follow({ "src/a.js": `import { x } from "@core";`, "src/other.js": "1" }, ["src/other.js"]).unsure.length, 1); assert.equal(follow({ "src/a.js": `const x = "@core";`, "src/other.js": "1" }, ["src/other.js"]).unsure.length, 0, "only text"); misses("text with the name of a file", { "src/a.js": `const x = "@core";`, "src/core/index.js": "1" }, "src/core/index.js");
+  hits("import_module by another name", { "a.py": "from importlib import import_module as load\nload('app.pay')\n", "app/__init__.py": "", "app/pay.py": "x = 1\n" }, "app/pay.py");
+});
+
+test("a style sheet can load several others, with or without quotes", () => {
+  const uses = (path: string, src: string, other: string) => named(path, src, [other]).length === 1;
+  assert.ok(uses("css/main.scss", "@import 'vars', 'mix';", "css/_mix.scss")); assert.ok(uses("css/main.scss", "@import 'vars',\n  'mix';", "css/_mix.scss")); assert.ok(uses("css/main.css", "@import url(base.css);", "css/base.css")); assert.ok(uses("css/main.sass", "@import vars, mix\n.a\n  color: red", "css/_mix.sass"));
+  assert.ok(!uses("css/main.scss", "@use 'vars' with ($x: 'mix');", "css/_mix.scss")); assert.ok(!uses("css/main.scss", "@import 'vars';\n.a { content: 'mix'; }", "css/_mix.scss"));
+});
