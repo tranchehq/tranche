@@ -28,7 +28,7 @@ Tranche is an early prototype. Use it [on GitHub with your team](#use-it-with-yo
 
 ## Get started
 
-Nothing is posted to GitHub unless you run `tranche share` or `tranche watch`.
+Nothing is posted to GitHub unless you run `tranche setup`, `tranche share` or `tranche watch`.
 
 You need [Node](https://nodejs.org) 22.18+, Git, the [GitHub CLI](https://cli.github.com) and [Claude Code](https://claude.com/claude-code) ([or another AI](#choose-the-ai)), plus Python 3.8+ for PRs with Python files. If something is missing or not signed in, Tranche tells you what to run.
 
@@ -98,7 +98,13 @@ tranche https://github.com/owner/repo/pull/123
 
 ## Use it with your team
 
-[Add one small file to your repository](docs/github.md). When someone opens a big PR, Tranche comments with the pieces, split by file. Nobody has to install anything.
+Run this once. It opens a PR that adds one small file to your repository:
+
+```sh
+tranche setup owner/repo
+```
+
+After you merge it, Tranche comments on every big PR with the pieces, split by file. Your teammates don't have to install anything. [More about the setup](docs/github.md)
 
 For an AI's split, with notes on what to check, split the PR on your computer and share it:
 

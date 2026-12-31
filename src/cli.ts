@@ -14,6 +14,7 @@ import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
 import { approve, followNames, load, save, snapshot, undo, type Review } from "./review.ts";
 import { readConfig } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
+import { setUp } from "./github.ts";
 import { hub, look } from "./watch.ts";
 import { quote, tool } from "./tools.ts";
 
@@ -27,20 +28,22 @@ tranche fix <github PR link>     a message for your AI about the pieces you sent
 tranche share <github PR link>   comment the split on the PR, so your team can approve it there
 For a local branch, use main..my-branch in place of the link, or --repo <path> --base <ref> --head <branch> from another folder.
 
+tranche setup <owner/repo>       open a PR that adds Tranche to a GitHub repository, for the whole team
 tranche watch <owner/repo>       split and share big PRs by itself, when you open them or are asked to review
 
 tranche where                    which AI your code is sent to, and what was sent
 
   --note "<why>"        for changes: what needs to change
   --fix                 for changes: have Claude make the fix right away, on a branch of its own
-  --min-lines 300       for watch: skip smaller PRs
+  --min-lines 300       for setup and watch: skip smaller PRs
+  --merge-check         for setup: also add a check that turns green when every piece is approved
   --ai copilot          use GitHub Copilot instead of Claude. For an open model on your computer: ollama. To split by file without any AI: none
   --deep                read every piece again to look for bugs. Finds more, and uses 3 to 5 times as much of your AI plan
   --version
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
-Only share and watch post anything to GitHub.`;
-const COMMANDS = ["show", "approve", "changes", "undo", "fix", "share", "watch", "where"];
+Only setup, share and watch post anything to GitHub.`;
+const COMMANDS = ["show", "approve", "changes", "undo", "fix", "share", "setup", "watch", "where"];
 /** The commands that are about a review that was already started. */
 const ON_REVIEW = ["show", "approve", "changes", "undo", "fix"];
 /** One slip apart: a letter missing, added, wrong or swapped with the next. */
@@ -70,7 +73,7 @@ function remember(file: string, { c, plan, rows, approvals }: Awaited<ReturnType
 
 function needSetup(repo: string) {
   try { gh([`repos/${repo}/contents/.github/workflows/tranche.yml`, "--jq", ".sha"]); }
-  catch { throw new Error(`${repo} isn't set up for Tranche yet, so nothing was posted. See https://github.com/tranchehq/tranche/blob/main/docs/github.md`); }
+  catch { throw new Error(`${repo} isn't set up for Tranche yet, so nothing was posted. To add it: tranche setup ${repo}`); }
 }
 
 function share(url: string): string {
@@ -125,7 +128,7 @@ async function watch(repo: string, minLines: number, to: Choice, deep: boolean) 
 }
 
 async function main() {
-  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, deep: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
+  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, deep: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, "merge-check": { type: "boolean" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
   // main..my-branch, in the repository this is run from.
   const at = ON_REVIEW.includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
   if (range && !v.repo) {
@@ -193,6 +196,12 @@ async function main() {
   }
   if (positionals[0] === "share" && !positionals[1]) throw new Error("which pull request? For example: tranche share https://github.com/owner/repo/pull/123");
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
+  if (positionals[0] === "setup") {
+    need(["gh"]);
+    const { url, isNew } = setUp(positionals[1] ?? "", { minLines: Number(v["min-lines"] ?? 300), mergeCheck: !!v["merge-check"] }, gh);
+    if (!isNew) return console.log(`${url.includes("/pull/") ? "There's already an open PR that adds it" : "Tranche is already set up there"}, so nothing was changed: ${url}`);
+    return console.log(`Opened a PR that adds Tranche: ${url}\nMerge it, and Tranche starts on the next big PR.${v["merge-check"] ? "\nTo block merging, also require the check in the repository's settings: https://github.com/tranchehq/tranche/blob/main/docs/github.md#block-merging-until-every-piece-is-approved" : ""}`);
+  }
   if (positionals[0] === "watch") return watch(positionals[1] ?? "", Number(v["min-lines"] ?? 300), to, !!v.deep);
   if (positionals[0] === "github-action") return actionMain();
   if (/^[a-z][a-z-]*$/i.test(positionals[0] ?? "")) {
