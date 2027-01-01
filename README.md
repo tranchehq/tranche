@@ -104,6 +104,10 @@ Run this once. It opens a PR that adds one small file to your repository:
 tranche setup owner/repo
 ```
 
+<p align="center"><img src="brand/setup.svg" width="720" alt="Run tranche setup, merge the PR it opens, and the next big PR gets a comment that splits it into pieces your team can approve"></p>
+
+<p align="center"><sub>The split is of a <a href="https://github.com/cloudflare/workers-sdk/pull/17742">real Cloudflare PR</a>. The approvals are an example.</sub></p>
+
 After you merge it, Tranche comments on every big PR with the pieces, split by file. Your teammates don't have to install anything. [More about the setup](docs/github.md)
 
 For an AI's split, with notes on what to check, split the PR on your computer and share it:
