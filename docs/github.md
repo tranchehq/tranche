@@ -6,7 +6,15 @@ GitHub never needs an AI login or API key, because this split is made by file, w
 
 ## Set it up
 
-Add this file as `.github/workflows/tranche.yml` on your default branch:
+With [Tranche installed](../README.md#get-started), run this. It opens a PR that adds one small file, and Tranche starts once you merge it.
+
+```sh
+tranche setup owner/repo
+```
+
+`--min-lines 500` changes how big a PR has to be, and `--merge-check` adds the [merge check](#block-merging-until-every-piece-is-approved).
+
+Or add the file yourself, as `.github/workflows/tranche.yml` on your default branch:
 
 ```yaml
 name: Tranche
@@ -40,7 +48,7 @@ jobs:
 
 This adds a check named **Tranche** to PRs. It turns green when each piece is approved, and a push that changes a piece sets it back to waiting. PRs smaller than `min-lines` pass by themselves, and the check says how much it left out of that count, such as generated lines, moved lines or images.
 
-1. Use this as the whole workflow file instead:
+1. Not set up yet? Run `tranche setup owner/repo --merge-check` and merge the PR. Otherwise, use this as the whole workflow file instead:
 
    ```yaml
    name: Tranche
