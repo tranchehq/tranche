@@ -70,6 +70,12 @@ tranche changes https://github.com/owner/repo/pull/123 2 --note "max_length is s
 
 Using another AI? `tranche fix https://github.com/owner/repo/pull/123` prints a message you can paste into it. [How fixes work](docs/how-it-works.md#sending-a-piece-back)
 
+**Already approved it on GitHub?** This shows only what changed after that, even if GitHub dropped your approval. It uses no AI, and nobody has to set anything up. Add `--by their-name` to compare with someone else's approval.
+
+```sh
+tranche since https://github.com/owner/repo/pull/123
+```
+
 **Reviewing a local branch?** Use `main..my-branch` in place of the link, from inside the repository:
 
 ```sh

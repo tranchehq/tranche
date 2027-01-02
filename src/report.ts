@@ -24,7 +24,7 @@ export function fetchPr(url: string): Source {
   const m = parsePr(url);
   const [, owner, name, num] = m, slug = `${owner}/${name}`;
   const api = (p: string, jq: string) => {
-    try { return execFileSync(tool("gh")[0], ["api", p, "--jq", jq], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }).toString().trim(); }
+    try { const [cmd, first] = tool("gh"); return execFileSync(cmd, [...first, "api", p, "--jq", jq], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }).toString().trim(); }
     catch (e) {
       const why = String((e as { stderr?: Buffer }).stderr ?? e).trim();
       throw new Error(/HTTP 404/.test(why) ? `can't find ${url}. If it's private, check that your GitHub login can open it: gh auth status` : `GitHub said: ${why}`);
@@ -38,13 +38,18 @@ export function fetchPr(url: string): Source {
     git(repo, ["init", "-q", "--bare"]);
     git(repo, ["remote", "add", "origin", `https://github.com/${slug}`]);
   }
-  git(repo, ["fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", base, pr.head]);
+  bring(repo, base, pr.head);
+  return { repo, base, head: pr.head as string, title: pr.title as string, label: `${name}-${num}` };
+}
+
+/** Downloads two versions and the files that differ between them. */
+export function bring(repo: string, base: string, head: string) {
+  git(repo, ["fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", base, head]);
   // The files come one by one if left to Git. Asking for all of them at once is much faster, and it's fine if that fails.
   try {
-    const want = new Set(git(repo, ["diff", "--raw", "--no-abbrev", "--no-renames", base, pr.head]).split("\n").flatMap((l) => { const [a, b, x, y] = l.split(" "); return [...(a === ":160000" ? [] : [x]), ...(b === "160000" ? [] : [y])]; }).filter((s) => s && !/^0+$/.test(s)));
+    const want = new Set(git(repo, ["diff", "--raw", "--no-abbrev", "--no-renames", base, head]).split("\n").flatMap((l) => { const [a, b, x, y] = l.split(" "); return [...(a === ":160000" ? [] : [x]), ...(b === "160000" ? [] : [y])]; }).filter((s) => s && !/^0+$/.test(s)));
     if (want.size) git(repo, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "origin"], [...want].join("\n") + "\n");
   } catch { /* Git gets them one by one */ }
-  return { repo, base, head: pr.head as string, title: pr.title as string, label: `${name}-${num}` };
 }
 
 export function reviewSummary({ pieces, gone, dropped }: ReturnType<typeof statuses>): string[] {
