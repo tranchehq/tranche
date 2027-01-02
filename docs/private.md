@@ -27,6 +27,7 @@ It shows where code is sent, which file locked it, and the latest requests. It w
 - `--ai`, `TRANCHE_AI`, `OLLAMA_HOST` and `TRANCHE_MODEL` can't override what the file sets.
 - If the file is missing from its folder, can't be read or has a mistake in it, Tranche stops and sends nothing.
 - Models that run on Ollama's own servers are refused.
+- If you lock it to Copilot, leave out `model` only if any model is fine: Copilot then picks one itself.
 - Automatic fixes only work with Claude, so they're refused when the file sets another AI. `tranche fix` still prints a message people can paste, and Tranche can't control where they paste it.
 - Each request is noted in `~/.tranche/requests.jsonl` before it's sent: when, where to, which model, what it was about and how big. It never includes code.
 

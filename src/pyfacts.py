@@ -17,12 +17,17 @@ def facts(src):
                 passes.append({"level": 0, "mod": a.name if a.asname else a.name.split(".")[0], "name": None, "as": a.asname or a.name.split(".")[0]})
         elif isinstance(n, ast.ImportFrom):
             for a in n.names:
-                use = {"level": n.level, "mod": n.module or "", "name": None if a.name == "*" else a.name}
+                use = {"level": n.level, "mod": n.module or "", "name": None if a.name == "*" else a.name, **({"star": True} if a.name == "*" else {})}
                 uses.append(use); passes.append({**use, "as": None if a.name == "*" else a.asname or a.name})
         elif isinstance(n, ast.Call) and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) in loaders:
             x = n.args[0] if n.args else None
             if isinstance(x, ast.Constant) and isinstance(x.value, str):
-                m = x.value.lstrip("."); uses.append({"level": len(x.value) - len(m), "mod": m, "name": None})
+                m = x.value.lstrip("."); up = len(x.value) - len(m)
+                pkg = n.args[1] if len(n.args) > 1 else next((k.value for k in n.keywords if k.arg == "package"), None)
+                # import_module(".pay", "plugins") starts at that package, not at this file.
+                if up and isinstance(pkg, ast.Constant) and isinstance(pkg.value, str):
+                    at = pkg.value.split("."); m = ".".join(at[:len(at) - up + 1] + ([m] if m else [])); up = 0
+                uses.append({"level": up, "mod": m, "name": None})
             else: runtime = True
         elif isinstance(n, ast.Call) and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) in ("patch", "setattr", "delattr"):
             # A test swaps something out by its path: patch("app.mail.send"). Often it's a name that file only imports.
@@ -44,6 +49,15 @@ def facts(src):
                 if a.name == "*": star = True
                 else: bound.add(a.asname or a.name)
                 imports.append([n.level, n.module or "", None if a.name == "*" else a.name])
+    # `go = pay` hands on what was imported as `pay`.
+    made = {}
+    for p in passes: made.setdefault(p["as"], []).append(p)
+    for n in tree.body:
+        if not isinstance(n, (ast.Assign, ast.AnnAssign)) or n.value is None: continue
+        got = [p for x in ast.walk(n.value) if isinstance(x, ast.Name) for p in made.get(x.id, [])][:50]
+        for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+            if got and isinstance(t, ast.Name):
+                new = [{**p, "as": t.id} for p in got]; made.setdefault(t.id, []).extend(new); passes.extend(new)
     try: same = hashlib.sha256(ast.dump(tree).encode()).hexdigest()
     except (RecursionError, MemoryError): same = None  # nested too deeply to compare
     for u in uses + passes:

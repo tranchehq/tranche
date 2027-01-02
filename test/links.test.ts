@@ -145,3 +145,27 @@ test("a style sheet can load several others, with or without quotes", () => {
   assert.ok(uses("css/main.scss", "@import 'vars', 'mix';", "css/_mix.scss")); assert.ok(uses("css/main.scss", "@import 'vars',\n  'mix';", "css/_mix.scss")); assert.ok(uses("css/main.css", "@import url(base.css);", "css/base.css")); assert.ok(uses("css/main.sass", "@import vars, mix\n.a\n  color: red", "css/_mix.sass"));
   assert.ok(!uses("css/main.scss", "@use 'vars' with ($x: 'mix');", "css/_mix.scss")); assert.ok(!uses("css/main.scss", "@import 'vars';\n.a { content: 'mix'; }", "css/_mix.scss"));
 });
+
+test("more ways to hand something on are looked through", () => {
+  const T = (index: string, use: string, more: Files = {}): Files => ({ "a.ts": use, "ui/index.ts": index, "ui/select.ts": SELECT, ...more }), I = `import { pick } from "./select";\n`;
+  hits("a constant in between", T(`${I}const Table = memo(pick);\nexport default Table;`, `import T from "./ui";`)); hits("an array", T(`${I}export const rules = [pick];`, `import { rules } from "./ui";`));
+  hits("a choice", T(`${I}export const x = on ? pick : null;`, `import { x } from "./ui";`)); hits("a static part", T(`${I}export class Api { static pick = pick }`, `import { Api } from "./ui";`));
+  hits("added later", T(`${I}export const Table = Root;\nTable.Row = pick;`, `import { Table } from "./ui";`)); hits("a type", T(`import { P } from "./select";\nexport type Q = P;`, `import { Q } from "./ui";`));
+  const C = { "a.mjs": `import ui from "./ui.js";`, "sel.js": "exports.pick = 1;" };
+  hits("a default import of CommonJS", { ...C, "ui.js": `const { pick } = require("./sel");\nmodule.exports = { pick };` }, "sel.js"); hits("part of a require", { ...C, "ui.js": `const pick = require("./sel").pick;\nmodule.exports = { pick };` }, "sel.js");
+  hits("a glob from the top", { "src/a.ts": `import.meta.glob("/src/pages/*.ts");`, "src/pages/b.ts": "1;" }, "src/pages/b.ts");
+});
+
+test("a workspace package counts wherever it is, and under another name", () => {
+  const at = (dir: string, dep: string, name = "@acme/kit") => ({ "app/a.ts": `import { pick } from "${name}";`, "app/package.json": JSON.stringify({ name: "app", dependencies: { [name]: dep } }), [`${dir}/package.json`]: `{"name":"@acme/kit","main":"src/index.ts"}`, [`${dir}/src/index.ts`]: SELECT });
+  for (const dir of ["packages/kit", "packages/templates", "examples/kit"]) hits(dir, at(dir, "workspace:*"), `${dir}/src/index.ts`);
+  hits("file:", at("packages/ui", "file:../packages/ui", "shared"), "packages/ui/src/index.ts"); hits("workspace alias", at("packages/ui", "workspace:@acme/kit@*", "ui"), "packages/ui/src/index.ts");
+  misses("a made-up package for a test", at("test/fixtures/kit", "^4.0.0"), "test/fixtures/kit/src/index.ts");
+  const loop = { "a.ts": `import "@/b";`, "b.ts": "1;", "tsconfig.json": `{"extends":[${Array(8).fill(`"./tsconfig.json"`).join()}],"compilerOptions":{"paths":{"@/*":["./*"]}}}` }, start = performance.now(); hits("a config that extends itself", loop, "b.ts"); assert.ok(performance.now() - start < 5000);
+});
+
+test("Python star imports are followed all the way, and so are other names", () => {
+  hits("star of star", { "proj/a.py": "from .base import *\n", "proj/__init__.py": "", "proj/base.py": "from .common import *\n", "proj/common.py": "DEBUG = 1\n" }, "proj/common.py");
+  hits("import_module with a package", { "app/a.py": "from importlib import import_module\nm = import_module('.pay', 'plugins')\n", "plugins/__init__.py": "", "plugins/pay.py": "x = 1\n" }, "plugins/pay.py");
+  hits("another name", { "a.py": "from pkg import go\n", "pkg/__init__.py": "from .pay import pay\ngo = pay\n", "pkg/pay.py": "def pay(): pass\n" }, "pkg/pay.py");
+});

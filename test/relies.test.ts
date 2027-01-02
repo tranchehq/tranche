@@ -92,3 +92,39 @@ test("names a framework or another language makes up are followed", () => {
   assert.ok(uses("app/C.php", "view('users.index')", "resources/views/users/index.blade.php")); assert.ok(uses("app/C.php", "config('billing.rate')", "config/billing.php")); assert.ok(!uses("app/C.php", "config('mail.rate')", "config/billing.php"));
   assert.ok(uses("C/HomeController.cs", "class HomeController { IActionResult I() => View(); }", "Views/Home/Index.cshtml")); assert.ok(!uses("C/HomeController.cs", "class HomeController { IActionResult I() => View(); }", "Views/Cart/Index.cshtml"));
 });
+
+/** Two files: whether the first one uses the second. */
+const uses = (at: string, src: string, o: string, there: string, more: Record<string, string> = {}) => {
+  const all: Record<string, string> = { [at]: src, [o]: there, ...more };
+  return finder({ files: () => Object.keys(all), text: (p) => all[p] ?? null, ready() {} })(at, src, [o]).includes(o);
+};
+
+test("a name one function has of its own doesn't hide it from the others", async () => {
+  await prepare(["a.go", "a.cs", "a.rb"]); const go = { "go.mod": "module e.co/m\n" };
+  assert.ok(uses("m.go", "package m\nfunc a(limit int) int { return limit }\nfunc b() int { return limit + 3 }\n", "p.go", "package m\nconst limit = 1\n", go));
+  assert.ok(uses("m.go", "package m\nfunc b() { config := config(); _ = config }\n", "p.go", "package m\nfunc config() int { return 1 }\n", go));
+  assert.ok(!uses("m.go", "package m\nfunc a(limit int) int { return limit }\n", "p.go", "package m\nconst limit = 1\n", go), "only its own");
+  assert.ok(uses("Line.cs", "namespace S;\npublic record Line(Product Product, int Qty);\n", "Product.cs", "namespace S;\npublic class Product { }\n"));
+  assert.ok(uses("a.rb", "def q; pay = 3; end\ndef z; pay(2); end", "b.rb", "def pay(x); 1; end"));
+});
+
+test("routes, attributes, aliases and renamed crates are followed", async () => {
+  await prepare(["a.go", "a.cs", "a.rs", "a.rb"]); const go = { "go.mod": "module e.co/m\n" };
+  assert.ok(uses("m.go", `package m\ntype Srv struct{ mux *Mux }\nfunc (s *Srv) routes() { s.mux.HandleFunc("/pay", s.handlePay) }\n`, "p.go", "package m\nfunc (s *Srv) handlePay(w W) { }\n", go));
+  assert.ok(uses("m.go", `package m\nimport "github.com/up/pay"\nfunc a() { pay.Go() }\n`, "fork/pay/p.go", "package pay\nfunc Go() { }\n", { "go.mod": "module e.co/m\nreplace github.com/up/pay => ./fork/pay\n", "fork/pay/go.mod": "module other.co/pay\n" }));
+  assert.ok(uses("A.cs", "[RequireAdmin]\npublic class Orders { }", "B.cs", "public class RequireAdminAttribute { int x = 1; }"));
+  assert.ok(uses("A.cs", "using O = X.B.Order;\nclass A { O o; }", "B.cs", "namespace X.B;\npublic class Order { int y = 1; }"));
+  assert.ok(uses("lib/a.rb", "require 'acme/patches'\n", "lib/acme/patches.rb", "String.class_eval { def z; 1; end }")); assert.ok(!uses("lib/a.rb", "require 'json'\n", "lib/my_json.rb", "class X; def z; 1; end; end"));
+  const rust = (use: string, cargo: string, app = "", at = "crates/core/src/lib.rs") => uses("app/src/main.rs", use, at, "pub fn pay() -> i32 { 1 }", { "app/Cargo.toml": `[package]\nname = "app"\n${app}`, "crates/core/Cargo.toml": cargo });
+  assert.ok(rust("use pay_core::pay;\nfn main() { pay(); }", `[package]\nname = "acme-core"\n`, `[dependencies]\npay_core = { package = "acme-core", path = "../crates/core" }\n`));
+  assert.ok(rust("use acme_core::pay;\nfn main() { pay(); }", `[package]\nauthors = ["x"]\nname = 'acme-core'\n`)); assert.ok(rust("use acme::pay;\nfn main() { pay(); }", `[package]\nname = "acme-core"\n[lib]\ncrate-type = ["cdylib"]\nname = "acme"\n`));
+  assert.ok(rust("use acme_core::pay;\nfn main() { pay(); }", `[package]\nname = "acme-core"\n[lib]\npath = "lib.rs"\n`, "", "crates/core/lib.rs")); assert.ok(rust("extern crate acme_core as c;\nfn main() { c::pay(); }", `[package]\nname = "acme-core"\n`)); assert.ok(rust("fn main() { ::acme_core::pay(); }", `[package]\nname = "acme-core"\n`));
+});
+
+test("odd or hostile files can't hang or stop a review", async () => {
+  await prepare(["a.rs", "a.go"]); const start = performance.now();
+  uses("src/a.rs", `use crate::${"{b::".repeat(2000)}c${"}".repeat(2000)};`, "src/b.rs", "pub fn b() {}");
+  assert.equal(implied("a.go", `//go:embed ${"*a".repeat(12)}x\n`, `${"a".repeat(80)}.txt`, () => ["x"], false), false); assert.ok(implied("a.go", "//go:embed web/*.html\n", "web/a.html", () => [""], false));
+  assert.deepEqual(named("x/a.js", `import "../y/b.js";\nexport const wasm = "${"0123456789abcdef".repeat(20_000)}";\n`, ["z/b.js"]), []);
+  implied("a.ts", "x", "t.d.ts", () => ["\n".repeat(200_000)], false); assert.ok(performance.now() - start < 5000);
+});

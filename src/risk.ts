@@ -1,3 +1,4 @@
+import { fits } from "./glob.ts";
 import { sameButDocs, sameProgram } from "./check.ts";
 import { utf8 } from "./git.ts";
 import { movedLines, type Generated } from "./kinds.ts";
@@ -85,10 +86,8 @@ export function owners(codeowners: string, path: string): string[] {
     const [pat, ...who] = raw.replace(/(^|\s)#.*/, "").trim().split(/\s+/);
     if (!pat) continue;
     const body = pat.replace(/^\//, "").replace(/\/$/, "");
-    const rx = body.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*\*|\*|\?/g, (m) => ({ "**/": "(.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[m]!);
     const anchored = pat.startsWith("/") || body.includes("/");
-    const tail = pat.endsWith("/") ? "/.*" : /\/\*$/.test(pat) ? "" : "(/.*)?";
-    if (new RegExp(`^${anchored ? "" : "(.*/)?"}${rx}${tail}$`).test(path)) found = who;
+    if (fits(body, path, { floating: !anchored, below: !/\/\*$/.test(pat), self: !pat.endsWith("/") })) found = who;
   }
   return found;
 }
