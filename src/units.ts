@@ -28,6 +28,9 @@ const LINK = "120000", MODULE = "160000";
 /** What a file held before the PR. A submodule has no text of its own. */
 export const before = (c: Change, f: FileChange) => (f.oldMode === MODULE ? null : c.blob(f.oldSha));
 
+/** Says so when a file with other changes can also be run now, or no longer. */
+export const modeMove = (f: FileChange) => (/[MR]/.test(f.status) && f.oldMode !== f.newMode ? `its mode changed from ${f.oldMode} to ${f.newMode}` : "");
+
 export function readChange(repo: string, base: string, head: string): Change {
   const files: FileChange[] = [];
   const raw = git(repo, ["diff", "--raw", "-z", "--no-abbrev", "--ignore-submodules=none", "-M", base, head]).split("\0");
@@ -42,7 +45,7 @@ export function readChange(repo: string, base: string, head: string): Change {
   try { for (const [id, text] of blobs(repo, files.flatMap((f) => [...(f.oldMode === MODULE ? [] : [f.oldSha]), ...(f.newMode === MODULE ? [] : [f.newSha])]).filter((x) => !/^0+$/.test(x)))) if (text !== null) cache.set(id, text); } catch { /* too big for one go, so it's read file by file */ }
   /** Each file's part of the diff, in the same order as the list. A file that became a link, or the other way round, has two. */
   let parts: string[] | undefined;
-  try { parts = git(repo, ["diff", ...DIFF, "-M", base, head]).split(/^diff --git /m).slice(1); } catch { /* the same */ }
+  try { parts = git(repo, ["diff", ...DIFF, "-M", base, head]).split(/(?<![^\n])diff --git /).slice(1); } catch { /* the same */ }
   if (parts?.length !== files.reduce((a, f) => a + (f.status === "T" ? 2 : 1), 0)) parts = undefined;
   const blob = (sha: string) => {
     if (/^0+$/.test(sha)) return "";
@@ -53,8 +56,8 @@ export function readChange(repo: string, base: string, head: string): Change {
   for (const f of files) {
     const submodule = [f.oldMode, f.newMode].includes(MODULE);
     const paths = f.oldPath ? [f.oldPath, f.path] : [f.path];
-    // A name that isn't valid text can't be passed to Git, so its contents are compared instead.
-    const odd = !submodule && paths.some((p) => latin1(utf8(p)) !== p), id = (sha: string) => (/^0+$/.test(sha) ? git(repo, ["hash-object", "-w", "--stdin"], "").trim() : sha);
+    // A name that isn't valid text can't be passed to Git, and on a Mac Git rewrites accents written as two characters. So the contents are compared instead.
+    const odd = !submodule && paths.some((p) => latin1(utf8(p).normalize("NFC")) !== p), id = (sha: string) => (/^0+$/.test(sha) ? git(repo, ["hash-object", "-w", "--stdin"], "").trim() : sha);
     const diff = (...more: string[]) => hunksIn(git(repo, ["diff", ...DIFF, ...more, ...(odd ? [id(f.oldSha), id(f.newSha)] : ["-M", base, head, "--", ...paths.map(literal)])]));
     let hunks = parts ? hunksIn(parts.splice(0, f.status === "T" ? 2 : 1).join("")) : diff();
     // A PR can add a .gitattributes that tells Git to treat code as binary, which would hide it here.
@@ -65,7 +68,7 @@ export function readChange(repo: string, base: string, head: string): Change {
       units.push({
         id: `u${units.length + 1}`, path: f.path, oldPath: f.oldPath, kind, ...(special ? { special } : {}),
         added: hs.reduce((a, h) => a + n(h[4]), 0), removed: hs.reduce((a, h) => a + n(h[2]), 0),
-        text: utf8(hs.map((h) => h[6]).join("...\n")) || (f.status === "M" && f.oldMode !== f.newMode && !submodule ? `(only its mode changed, from ${f.oldMode} to ${f.newMode})` : "(no text diff)"), context: utf8(hs[0]?.[5] ?? "").trim() || undefined,
+        text: utf8(hs.map((h) => h[6]).join("...\n")) || (f.status === "M" && f.oldMode !== f.newMode && !submodule ? `(only its mode changed, from ${f.oldMode} to ${f.newMode})` : "(no text diff)"), context: modeMove(f) && hs.length ? modeMove(f) : utf8(hs[0]?.[5] ?? "").trim() || undefined,
         oldStart: +(hs[0]?.[1] ?? 0), oldCount: n(hs[0]?.[2]), newStart: +(hs[0]?.[3] ?? 0), newCount: n(hs[0]?.[4]),
       });
     };
@@ -82,10 +85,11 @@ function applyEdits(c: Change, f: FileChange, chosen: Unit[]): string {
   let at = 0;
   for (const u of [...chosen].sort((a, b) => a.oldStart - b.oldStart || a.newStart - b.newStart)) {
     const start = u.oldCount ? u.oldStart - 1 : u.oldStart;
-    out.push(...from.slice(at, start), ...to.slice(u.newStart - 1, u.newStart - 1 + u.newCount));
+    // Joined first: passing every line as an argument overflows at about 120,000 lines.
+    out.push(from.slice(at, start).join(""), to.slice(u.newStart - 1, u.newStart - 1 + u.newCount).join(""));
     at = start + u.oldCount;
   }
-  return [...out, ...from.slice(at)].join("");
+  return out.join("") + from.slice(at).join("");
 }
 
 export type Step = { tree: string; contents: Map<string, string | null> };
@@ -93,7 +97,7 @@ export type Step = { tree: string; contents: Map<string, string | null> };
 /** The full repository tree with only `ids` applied. `contents` covers every file the PR touches. */
 export function buildStep(c: Change, ids: Set<string>): Step {
   const contents = new Map<string, string | null>(), index: string[] = [];
-  const gone = "0 " + "0".repeat(40) + "\t";
+  const gone = "0 " + "0".repeat(c.base.length) + "\t";
   for (const f of c.files) {
     const mine = c.units.filter((u) => u.path === f.path), chosen = mine.filter((u) => ids.has(u.id));
     if (f.oldPath && f.status === "R") contents.set(f.oldPath, chosen.length ? null : before(c, f));

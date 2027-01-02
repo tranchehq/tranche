@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tool } from "./tools.ts";
 
 const ENV = {
-  ...process.env, GIT_TERMINAL_PROMPT: "0",
+  ...process.env, GIT_TERMINAL_PROMPT: "0", /* It would win over -U0. */ GIT_DIFF_OPTS: "",
   GIT_AUTHOR_NAME: "tranche", GIT_AUTHOR_EMAIL: "tranche@localhost",
   GIT_COMMITTER_NAME: "tranche", GIT_COMMITTER_EMAIL: "tranche@localhost",
 };

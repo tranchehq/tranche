@@ -20,10 +20,12 @@ const schema = (unit: Schema): Schema => ({ type: "object", required: ["pieces"]
 export const askFor = (to: Choice): Ask => async (prompt, ids) => (await askAi<{ pieces: Piece[] }>(to, prompt, schema(to.ai === "ollama" ? { enum: ids } : str))).pieces
   .map((p) => ({ ...p, units: p.units.map((u) => u.match(/^\[?(u\d+)\b/)?.[1] ?? u) }));
 
+const oneLine = (s: string) => s.replace(/[\s\0-\x1f\x7f]+/g, " ").trim();
+
 export type Advice = { piece: number; risk: string; reason: string };
 export type Advise = (prompt: string) => Promise<Advice[]>;
 const ADVICE: Schema = { type: "object", required: ["advice"], properties: { advice: { type: "array", items: { type: "object", required: ["piece", "risk", "reason"], properties: { piece: { type: "integer" }, risk: { enum: ["low", "medium", "high"] }, reason: str } } } } };
-export const adviseWith = (to: Choice): Advise => async (prompt) => (await askAi<{ advice: Advice[] }>(to, prompt, ADVICE)).advice;
+export const adviseWith = (to: Choice): Advise => async (prompt) => (await askAi<{ advice: Advice[] }>(to, prompt, ADVICE)).advice.map((a) => ({ ...a, reason: oneLine(a.reason) }));
 
 export type Found = { risk: string; bugs: { where: string; problem: string }[] };
 export type Read = (prompt: string) => Promise<Found>;
@@ -166,11 +168,13 @@ export async function makePlan(c: Change, title: string, /** Without it, the cha
   const first = prompt(title, c.units, generated);
   if (first.length > 600_000) return byFile(0, "this PR is too large for one request to the AI");
   const ids = c.units.map((u) => u.id);
+  /** The AI's words go into a report, so a line break in them must not start a heading there. */
+  const tidied = (ps: Piece[]) => ps.map((p) => ({ ...p, title: oneLine(p.title) || (p.units.some((u) => ids.includes(u)) ? nameOf(c, p.units, generated) : "Changes"), purpose: oneLine(p.purpose), reason: oneLine(p.reason) }));
   let best: { pieces: Piece[]; bad: string[][] } | undefined, next = first, attempts = 0;
   while (attempts < tries) {
     attempts++;
     let pieces: Piece[];
-    try { pieces = await ask(next, ids); } catch (e) { if (!(e instanceof NoAnswer)) throw e; log(`attempt ${attempts}: ${e.message}`); break; }
+    try { pieces = tidied(await ask(next, ids)); } catch (e) { if (!(e instanceof NoAnswer)) throw e; log(`attempt ${attempts}: ${e.message}`); break; }
     const gaps = coverage(pieces, c.units);
     let feedback = gaps;
     if (!gaps.length) {
@@ -190,7 +194,7 @@ export async function makePlan(c: Change, title: string, /** Without it, the cha
   if (big.length && !best.bad.flat().length) {
     attempts++;
     try {
-      const pieces = await ask(`${first}\n\nYour previous split:\n${JSON.stringify(best.pieces)}\n\nThese pieces are too big to review comfortably:\n${big.map((p) => `- "${p.title}": ${size(p)} lines`).join("\n")}\nSplit them further where a part can land first and leave the code working, such as a new helper with its tests, or support for something nothing uses yet. Never split one change just to make it smaller: if a piece can't be divided that way, keep it. Leave the other pieces as they are. Return the complete split.`, ids);
+      const pieces = tidied(await ask(`${first}\n\nYour previous split:\n${JSON.stringify(best.pieces)}\n\nThese pieces are too big to review comfortably:\n${big.map((p) => `- "${p.title}": ${size(p)} lines`).join("\n")}\nSplit them further where a part can land first and leave the code working, such as a new helper with its tests, or support for something nothing uses yet. Never split one change just to make it smaller: if a piece can't be divided that way, keep it. Leave the other pieces as they are. Return the complete split.`, ids));
       if (!coverage(pieces, c.units).length && excess(pieces) < excess(best.pieces)) {
         const bad = newProblems(c, buildSteps(c, pieces));
         if (!bad.flat().length) best = { pieces, bad };
