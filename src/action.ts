@@ -246,6 +246,37 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   return mine ? "updated" : "posted";
 }
 
+/** A merge queue tries PRs on a branch of its own, and wants the check on that commit too. It's green when it's green on every PR in there. */
+export async function queue({ api, repo, group, server = "https://github.com", wait = (ms) => new Promise<void>((ok) => { setTimeout(ok, ms); }) }: { api: Api; repo: string; group: { head_sha: string; head_ref: string }; server?: string; wait?: (ms: number) => Promise<void> }): Promise<string> {
+  const tell = (state: "success" | "pending" | "failure" | "error", said: string, number?: number) => api("POST", `/repos/${repo}/statuses/${group.head_sha}`, { state, description: said.slice(0, 140), context: CHECK, ...(number ? { target_url: `${server}/${repo}/pull/${number}` } : {}) });
+  try {
+    // The branch is called gh-readonly-queue/main/pr-12-<the commit it starts from>. That commit is the end of the branch ahead of it, if there is one.
+    const parse = (ref: string) => { const m = ref.match(/^refs\/heads\/(gh-readonly-queue\/.+\/)pr-(\d+)-([0-9a-f]{40,64})$/); if (!m) throw new Error(`Tranche doesn't know this kind of queue branch: ${ref}`); return { queue: m[1], number: Number(m[2]), base: m[3] }; };
+    const last = parse(group.head_ref), ahead = new Map<string, ReturnType<typeof parse>>(), prs = [last.number];
+    for (let page = 1, more = true; more; page++) {
+      const got: { ref: string; object: { sha: string } }[] = await api("GET", `/repos/${repo}/git/matching-refs/heads/${last.queue.split("/").map(encodeURIComponent).join("/")}pr-?per_page=100&page=${page}`);
+      for (const x of got) ahead.set(x.object.sha, parse(x.ref));
+      more = got.length === 100;
+    }
+    for (let at = ahead.get(last.base); at && !prs.includes(at.number); at = ahead.get(at.base)) prs.push(at.number);
+    for (const number of prs) {
+      for (let tries = 1; ; tries++) {
+        const pr = await api("GET", `/repos/${repo}/pulls/${number}`);
+        if (pr.merged) break;
+        let now: { state: string; description: string | null } | undefined;
+        for (let page = 1, more = true; more && !now; page++) { const got: any[] = await api("GET", `/repos/${repo}/commits/${pr.head.sha}/statuses?per_page=100&page=${page}`); now = got.find((x) => x.context === CHECK); more = got.length === 100; }
+        if (now?.state === "success") break;
+        // Another run may be reading this PR right now.
+        if ((!now || now.state === "pending") && tries < 4) { await wait(10_000); continue; }
+        await tell("failure", `#${number} can't merge yet: ${now?.description || "it has no Tranche check"}`, number);
+        return `#${number} isn't ready`;
+      }
+    }
+    await tell("success", prs.length === 1 ? `#${prs[0]} passed the check` : `All ${prs.length} PRs here passed the check`, prs[0]);
+    return `${prs.length} in the queue, all ready`;
+  } catch (e) { await tell("error", "Tranche couldn't check this merge queue. The run's log says why").catch(() => {}); throw e; }
+}
+
 /** GitHub's API. A short outage is waited out, because a run that dies can leave an old green check behind. */
 export function github(env: NodeJS.ProcessEnv, fetch = globalThis.fetch, wait = (ms: number) => new Promise<void>((ok) => { setTimeout(ok, ms); })): Api {
   return async (method, path, body) => {
@@ -269,7 +300,7 @@ export function github(env: NodeJS.ProcessEnv, fetch = globalThis.fetch, wait = 
 
 export async function main() {
   const env = process.env, event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8")), number = event.pull_request?.number ?? (event.issue?.pull_request ? event.issue.number : undefined);
-  if (!number) return console.log("Not a pull request, so there is nothing to do.");
+  if (!number && !event.merge_group) return console.log("Not a pull request, so there is nothing to do.");
   const min = env.TRANCHE_MIN_LINES?.trim(), check = env.TRANCHE_MERGE_CHECK?.trim() || "false";
   if (min && !/^\d+$/.test(min)) throw new Error(`min-lines has to be a whole number, such as 300, not "${min}".`);
   if (!/^(true|false)$/.test(check)) throw new Error(`merge-check has to be true or false, not "${check}".`);
@@ -280,6 +311,8 @@ export async function main() {
   // GitHub drops a waiting run when a newer one arrives. So with the merge check on, every run does everything, in case it replaced one that mattered.
   if (!mergeCheck && event.comment && !forUs(event.comment.body)) return console.log("Not a Tranche command.");
   const api = github(env);
+  // Without the merge check there's nothing to say about a queue.
+  if (event.merge_group) return console.log(mergeCheck ? await queue({ api, repo: env.GITHUB_REPOSITORY!, group: event.merge_group, server: env.GITHUB_SERVER_URL }) : "Nothing to check in a merge queue.");
   try { console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL, ...(min ? { minLines: Number(min) } : {}), mergeCheck })); }
   catch (e) {
     // GitHub never lets a run started by a fork or by Dependabot write anything. Failing would only put a red cross on the PR.

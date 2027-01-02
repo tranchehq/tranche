@@ -58,6 +58,8 @@ This adds a check named **Tranche** to PRs. It turns green when each piece is ap
        types: [opened, synchronize, reopened, ready_for_review, edited]
      issue_comment:
        types: [created, edited, deleted]
+     merge_group:
+       types: [checks_requested]
 
    permissions:
      contents: read
@@ -66,11 +68,11 @@ This adds a check named **Tranche** to PRs. It turns green when each piece is ap
 
    jobs:
      review-plan:
-       if: github.event_name == 'pull_request_target' || (github.event.issue.pull_request && (startsWith(github.event.comment.body, '/tranche') || startsWith(github.event.changes.body.from, '/tranche')))
+       if: github.event_name == 'pull_request_target' || github.event_name == 'merge_group' || (github.event.issue.pull_request && (startsWith(github.event.comment.body, '/tranche') || startsWith(github.event.changes.body.from, '/tranche')))
        runs-on: ubuntu-latest
        timeout-minutes: 15
        concurrency:
-         group: tranche-${{ github.event.pull_request.number || github.event.issue.number }}
+         group: tranche-${{ github.event.pull_request.number || github.event.issue.number || github.event.merge_group.head_sha }}
        steps:
          - uses: tranchehq/tranche@main
            with:
@@ -93,7 +95,7 @@ Before you turn it on:
 - If a push takes out a whole approved piece, the check waits until someone approves any piece again. The plan says which approved edits are gone.
 - Until Tranche starts, usually within a minute, an old green check can still show after someone deletes an approval or changes the PR's target branch. If GitHub can't start the run at all, it stays that way, so look at the Actions tab if something seems off.
 - A PR with many hundreds of separate edits can be too big for Tranche to keep track of. The check says so, and stays red until the PR is split.
-- It doesn't work with GitHub's merge queue yet.
+- With GitHub's merge queue, the check also runs on the queue's own commits, and is green when it's green on every PR in there. That needs the `merge_group` lines above, so add them if your file is older and has none.
 - It stops people from skipping a review by accident. It can't stop someone with write access who sets out to fake it, because GitHub lets them set checks and change workflows.
 
 ## Add an AI's notes

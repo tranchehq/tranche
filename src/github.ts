@@ -13,18 +13,18 @@ on:
     types: [opened, synchronize, reopened, ready_for_review${mergeCheck ? ", edited" : ""}]
   issue_comment:
     types: [created${mergeCheck ? ", edited, deleted" : ""}]
-
+${mergeCheck ? "  merge_group:\n    types: [checks_requested]\n" : ""}
 permissions:
   contents: read
   pull-requests: write
 ${mergeCheck ? "  statuses: write\n" : ""}
 jobs:
   review-plan:
-    if: github.event_name == '${event}' || (github.event.issue.pull_request && ${mergeCheck ? `(${said} || startsWith(github.event.changes.body.from, '/tranche'))` : said})
+    if: github.event_name == '${event}' || ${mergeCheck ? "github.event_name == 'merge_group' || " : ""}(github.event.issue.pull_request && ${mergeCheck ? `(${said} || startsWith(github.event.changes.body.from, '/tranche'))` : said})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: tranche-\${{ github.event.pull_request.number || github.event.issue.number }}
+      group: tranche-\${{ github.event.pull_request.number || github.event.issue.number${mergeCheck ? " || github.event.merge_group.head_sha" : ""} }}
     steps:
       - uses: tranchehq/tranche@main
         with:
