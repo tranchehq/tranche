@@ -24,7 +24,7 @@ export function fetchPr(url: string): Source {
   const m = parsePr(url);
   const [, owner, name, num] = m, slug = `${owner}/${name}`;
   const api = (p: string, jq: string) => {
-    try { return execFileSync(tool("gh")[0], ["api", p, "--jq", jq], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }).toString().trim(); }
+    try { const [cmd, first] = tool("gh"); return execFileSync(cmd, [...first, "api", p, "--jq", jq], { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }).toString().trim(); }
     catch (e) {
       const why = String((e as { stderr?: Buffer }).stderr ?? e).trim();
       throw new Error(/HTTP 404/.test(why) ? `can't find ${url}. If it's private, check that your GitHub login can open it: gh auth status` : `GitHub said: ${why}`);

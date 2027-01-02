@@ -67,7 +67,7 @@ const localKey = (repo: string, head: string) => {
 };
 
 const gh = (args: string[], input?: string) => {
-  const run = (stdin: number | "ignore") => execFileSync(tool("gh")[0], ["api", ...args], { stdio: [stdin, "pipe", "pipe"] }).toString().trim();
+  const run = (stdin: number | "ignore") => execFileSync(tool("gh")[0], [...tool("gh")[1], "api", ...args], { stdio: [stdin, "pipe", "pipe"] }).toString().trim();
   return input === undefined ? run("ignore") : withInput(input, run);
 };
 
