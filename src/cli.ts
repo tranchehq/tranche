@@ -11,14 +11,16 @@ import { git, latin1, readable, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith, readWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
-import { alone, approve, followNames, load, save, snapshot, undo, type Review } from "./review.ts";
+import { alone, approve, followNames, load, save, snapshot, undo, unread, type Review } from "./review.ts";
 import { readConfig } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { setUp } from "./github.ts";
+import { asReview, lastApproval } from "./since.ts";
 import { hub, look } from "./watch.ts";
 import { quote, tool } from "./tools.ts";
 
 const USAGE = `tranche <github PR link>
+tranche since <github PR link>   what changed since you last approved it on GitHub. Nobody has to set anything up
 tranche main..my-branch          a local branch, compared with main
 tranche show <github PR link> <piece number>       the code in one piece
 tranche approve <github PR link> <piece numbers>
@@ -33,6 +35,7 @@ tranche watch <owner/repo>       split and share big PRs by itself, when you ope
 
 tranche where                    which AI your code is sent to, and what was sent
 
+  --by <github name>    for since: compare with someone else's approval
   --note "<why>"        for changes: what needs to change
   --fix                 for changes: have Claude make the fix right away, on a branch of its own
   --min-lines 300       for setup and watch: skip smaller PRs
@@ -43,7 +46,7 @@ tranche where                    which AI your code is sent to, and what was sen
   --replan              ask for a new split (approvals are kept)
   --check "<command>"   run this in a checkout of every step (runs the PR's code on your machine)
 Only setup, share and watch post anything to GitHub.`;
-const COMMANDS = ["show", "approve", "changes", "undo", "fix", "share", "setup", "watch", "where"];
+const COMMANDS = ["since", "show", "approve", "changes", "undo", "fix", "share", "setup", "watch", "where"];
 /** The commands that are about a review that was already started. */
 const ON_REVIEW = ["show", "approve", "changes", "undo", "fix"];
 /** One slip apart: a letter missing, added, wrong or swapped with the next. */
@@ -141,7 +144,7 @@ async function watch(repo: string, minLines: number, to: Choice, deep: boolean) 
 }
 
 async function main() {
-  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, deep: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, "merge-check": { type: "boolean" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
+  const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, deep: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, "merge-check": { type: "boolean" }, note: { type: "string" }, by: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
   // main..my-branch, in the repository this is run from.
   const at = ON_REVIEW.includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
   if (range || v.repo) need(["git"]);
@@ -154,7 +157,16 @@ async function main() {
   if (v.repo && v.head === "HEAD") try { v.head = utf8(git(v.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).trim()); } catch { /* no branch is checked out */ }
   if (v.version) return console.log(JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version);
   if (v.help || (!positionals[0] && !(v.repo && v.base && v.head))) return console.log(USAGE);
-  const to = choose(v.ai);
+  const since = positionals[0] === "since";
+  if (v.by !== undefined && !since) throw new Error("--by only works with since, like: tranche since <github PR link> --by their-github-name");
+  if (since) {
+    positionals.shift();
+    if (!positionals[0]) throw new Error("which pull request? For example: tranche since https://github.com/owner/repo/pull/123");
+    parsePr(positionals[0]);
+    if (v.replan || v.deep) throw new Error(`--${v.deep ? "deep" : "replan"} doesn't work with since. To split the PR: tranche ${positionals[0]}`);
+  }
+  // Comparing needs no AI. With one, it says what to check in what's new.
+  const to = choose(since ? v.ai ?? "none" : v.ai);
   if (v.deep && to.ai === "none") throw new Error("--deep has an AI look for bugs, so it can't be used with --ai none.");
   if (positionals[0] === "where") return console.log(where(to));
   if (v.repo) try { git(v.repo, ["rev-parse", "--git-dir"]); } catch { throw new Error(existsSync(v.repo) ? `${v.repo} isn't a Git repository.` : `there's no folder at ${v.repo}. Check the path after --repo.`); }
@@ -229,10 +241,12 @@ async function main() {
     throw new Error(`there's no command "${positionals[0]}".${near ? ` Did you mean: tranche ${near}` : " To see them all: tranche --help"}`);
   }
   if (positionals[0]) parsePr(positionals[0]);
-  const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), before = load(saved), approvals = before?.approvals ?? [];
+  const saved = reviewFile(positionals[0] ? prKey(positionals[0]) : localKey(v.repo!, v.head!)), first = load(saved), own = first?.approvals ?? [];
+  let before = first, approvals = own, told = "";
+  if (since && own.length && !v.by) throw new Error(`you've already approved or sent back parts of this PR in Tranche, which is more exact. To see what's new: tranche ${positionals[0]}`);
   const cfgPath = join(process.cwd(), "tranche.json"), cfg = existsSync(cfgPath) ? readConfig(readFileSync(cfgPath, "utf8")) : {};
   // Everything that's missing is said at once, before a long download.
-  need([...(positionals[0] ? ["git", "gh"] as const : ["git"] as const), ...(!v.replan && (approvals.length || (v.deep && before)) ? [] : program(to))]);
+  need([...(positionals[0] ? ["git", "gh"] as const : ["git"] as const), ...(!v.replan && (since || approvals.length || (v.deep && before)) ? [] : program(to))]);
   const t0 = Date.now();
   log("reading the change");
   const src = positionals[0] ? fetchPr(positionals[0]) : (() => {
@@ -246,6 +260,13 @@ async function main() {
     const title = utf8(git(v.repo!, ["log", "--reverse", "--first-parent", "--format=%s", `${base}..${head}`]).split("\n")[0]) || v.head!;
     return { repo: v.repo!, base, head, title, label: `${name}-${head.slice(0, 8)}`, from: range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --head ${quote(v.head!)}`, replaces: new RegExp(`^tranche/${name.replaceAll(".", "\\.")}-[0-9a-f]{8}/\\d+$`) };
   })();
+  if (since) {
+    const [, owner, name, number] = parsePr(positionals[0]), slug = `${owner}/${name}`, a = lastApproval(gh, slug, number, v.by), day = a.when.slice(0, 10), you = v.by ? a.by : "you";
+    if (a.commit === src.head) return console.log(`Nothing was pushed since ${you} approved it on ${day}${a.dropped ? ", though GitHub dropped that approval" : ""}.`);
+    told = `since ${you} approved it on ${day}${a.dropped ? ", which GitHub dropped" : ""}`;
+    log(`comparing with the version from ${day}, ${a.commit.slice(0, 8)}`);
+    before = await asReview(gh, src.repo, slug, src.base, a, src.title); approvals = before.approvals;
+  }
   if (!positionals[0]) try {
     // Only commits are reviewed. Someone who just edited a file would otherwise think their edit had been looked at.
     const on = utf8(git(v.repo!, ["symbolic-ref", "-q", "--short", "HEAD"]).trim()), n = on === v.head!.replace(/^refs\/heads\//, "") || v.head === "HEAD" ? git(v.repo!, ["status", "--porcelain", "-z", "--no-renames"]).split("\0").filter(Boolean).length : 0;
@@ -257,10 +278,17 @@ async function main() {
   const file = join(DATA, "reports", positionals[0] ? parsePr(positionals[0]).slice(1).join("-") : src.label);
   writeFileSync(file + ".md", md);
   writeFileSync(file + ".json", JSON.stringify({ source: src, attempts: plan.attempts, merged: plan.merged, seconds: (Date.now() - t0) / 1000, pieces: rows }, null, 2));
-  remember(saved, done, src.title, before);
+  // Someone else's approval isn't kept as a decision made here.
+  if (!v.by) remember(saved, done, src.title, first);
   if (rows.some((r) => r.check === "FAILED")) process.exitCode = 1;
   console.log(md);
   const what = positionals[0] ?? src.from, open = rows.flatMap((r, i) => (["approved", "waiting"].includes(r.review?.state ?? "") ? [] : [i + 1]));
+  if (told) {
+    // Files that are new to the PR aren't changes to a piece, but they're just as new to the reader.
+    const n = rows.reduce((a, r) => a + (r.review?.state === "changed" ? unread(r.review) : r.review?.state === "unreviewed" ? r.toReview : 0), 0), all = rows.reduce((a, r) => a + r.toReview, 0), again = rows.filter((r) => r.review?.state === "recheck").length;
+    log(`${n} line${n === 1 ? "" : "s"} to read ${told}, out of ${all} in the PR${again ? `. ${again} piece${again === 1 ? " is" : "s are"} the same, but something ${again === 1 ? "it uses" : "they use"} changed` : ""}`);
+  }
+  if (v.by) return;
   if (open.length) log(`once you've read a piece: tranche approve ${what} ${open[0]}\n  if it isn't right:         tranche changes ${what} ${open[0]} --note "what to fix"\n  (add --fix to have Claude fix it right away)`);
   log(`${plan.attempts} planning attempt(s), ${Math.round((Date.now() - t0) / 1000)}s${spent.usd ? `, about $${spent.usd.toFixed(2)} at API prices` : ""}. Saved ${file}.md; each piece is also a branch, ${rows[0].branch.replace(/\d+$/, "")}1${rows.length > 1 ? ` to ${rows.length}` : ""}, in ${resolve(c.repo)}`);
 }
