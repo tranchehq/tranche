@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { gzipSync } from "node:zlib";
-import { github, hasPlan, pack, parseCommand, planComment, run, safe, unpack, type Api } from "../src/action.ts";
+import { github, hasPlan, pack, parseCommand, planComment, queue, run, safe, unpack, type Api } from "../src/action.ts";
 import { git } from "../src/git.ts";
 import { approve, snapshot } from "../src/review.ts";
 import { readChange } from "../src/units.ts";
@@ -338,4 +338,32 @@ test("a push that goes beyond what was asked for is pointed out", async () => {
   push({ "b.py": L("b", " + 1") }); await go(120); assert.doesNotMatch(report(), /changed since then too/, "only what was asked");
   push({ "a.py": L("a", " + 1"), "b.py": L("b", " + 1") }); await go(180); assert.match(report(), /Changes were asked for in piece 2, but piece 1 changed since then too: 2 lines to read\./);
   push({ "b.py": L("b", " + 1"), "new.py": "x = 1\ny = 2\nz = 3\n" }); await go(240); assert.match(report(), /but piece 3 changed since then too: 3 lines to read\./);
+});
+
+test("in a merge queue, the check is green only when every PR in the group is", async () => {
+  const sha = (n: number) => String(n).repeat(40), ref = (n: number, base: string) => `refs/heads/gh-readonly-queue/release/2.0/pr-${n}-${base}`;
+  // #1 starts from the main branch, #2 from #1, and #3 from #2. #8 is in the same queue, but not under #3.
+  const refs = [[1, sha(9)], [2, sha(1)], [3, sha(2)], [8, sha(7)]].map(([n, base]) => ({ ref: ref(n as number, base as string), object: { sha: sha(n as number) } }));
+  const go = async (states: Record<number, string | undefined>, { merged = 0, late = 0, head = ref(3, sha(2)), broken = false } = {}) => {
+    const said: any[] = []; let waits = 0;
+    const api: Api = async (method, path, body: any) => {
+      if (method === "POST") { assert.equal(path, `/repos/o/r/statuses/${sha(3)}`); return void said.push(body); }
+      if (broken) throw new Error("GitHub said 502");
+      if (path.includes("/matching-refs/")) { assert.match(path, /heads\/gh-readonly-queue\/release\/2\.0\/pr-\?/); return refs; }
+      const n = Number(path.match(/\/(?:pulls|commits)\/h?(\d)/)![1]);
+      if (path.includes("/pulls/")) return { merged: n === merged, head: { sha: `h${n}` } };
+      const state = late && waits >= late ? "success" : states[n];
+      return [{ context: "other", state: "failure" }, ...(state ? [{ context: "Tranche", state, description: "1 of 2 pieces approved" }, { context: "Tranche", state: "success" }] : [])];
+    };
+    const run = queue({ api, repo: "o/r", group: { head_sha: sha(3), head_ref: head }, wait: async () => { waits++; } });
+    if (broken || !head.includes("/pr-")) await assert.rejects(run); else await run;
+    assert.equal(said.length, 1); return `${said[0].state}: ${said[0].description}`;
+  };
+  const ok = { 1: "success", 2: "success", 3: "success" };
+  assert.equal(await go(ok), "success: All 3 PRs here passed the check");
+  assert.equal(await go({ ...ok, 1: "pending" }), "failure: #1 can't merge yet: 1 of 2 pieces approved");
+  assert.equal(await go({ ...ok, 2: undefined }), "failure: #2 can't merge yet: it has no Tranche check");
+  assert.match(await go({ ...ok, 1: "pending" }, { merged: 1 }), /^success/, "already merged on its own");
+  assert.match(await go({ ...ok, 3: "pending" }, { late: 2 }), /^success/, "another run was still reading it");
+  assert.match(await go(ok, { broken: true }), /^error/); assert.match(await go(ok, { head: "refs/heads/gh-readonly-queue/new-style" }), /^error/);
 });
