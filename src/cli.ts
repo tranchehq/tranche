@@ -265,7 +265,7 @@ async function main() {
     if (a.commit === src.head) return console.log(`Nothing was pushed since ${you} approved it on ${day}${a.dropped ? ", though GitHub dropped that approval" : ""}.`);
     told = `since ${you} approved it on ${day}${a.dropped ? ", which GitHub dropped" : ""}`;
     log(`comparing with the version from ${day}, ${a.commit.slice(0, 8)}`);
-    before = await asReview(gh, src.repo, slug, src.base, a, src.title); approvals = before.approvals;
+    before = await asReview(gh, src.repo, slug, number, a, src.title); approvals = before.approvals;
   }
   if (!positionals[0]) try {
     // Only commits are reviewed. Someone who just edited a file would otherwise think their edit had been looked at.
@@ -285,8 +285,8 @@ async function main() {
   const what = positionals[0] ?? src.from, open = rows.flatMap((r, i) => (["approved", "waiting"].includes(r.review?.state ?? "") ? [] : [i + 1]));
   if (told) {
     // Files that are new to the PR aren't changes to a piece, but they're just as new to the reader.
-    const n = rows.reduce((a, r) => a + (r.review?.state === "changed" ? unread(r.review) : r.review?.state === "unreviewed" ? r.toReview : 0), 0), all = rows.reduce((a, r) => a + r.toReview, 0), again = rows.filter((r) => r.review?.state === "recheck").length;
-    log(`${n} line${n === 1 ? "" : "s"} to read ${told}, out of ${all} in the PR${again ? `. ${again} piece${again === 1 ? " is" : "s are"} the same, but something ${again === 1 ? "it uses" : "they use"} changed` : ""}`);
+    const n = rows.reduce((a, r) => a + (r.review?.state === "changed" ? unread(r.review) : r.review?.state === "unreviewed" ? r.toReview : 0), 0), all = rows.reduce((a, r) => a + r.toReview, 0), again = rows.filter((r) => r.review?.state === "recheck").length, gone = done.review?.gone ?? [];
+    log(`${n} line${n === 1 ? "" : "s"} to read ${told}, out of ${all} in the PR${again ? `. ${again} piece${again === 1 ? " is" : "s are"} the same, but something ${again === 1 ? "it uses" : "they use"} changed` : ""}${gone.length ? `. ⚠️ Edits that were approved are no longer in it, in ${gone.length} file${gone.length === 1 ? "" : "s"}: ${gone.slice(0, 5).map(utf8).join(", ")}${gone.length > 5 ? " and more" : ""}` : ""}`);
   }
   if (v.by) return;
   if (open.length) log(`once you've read a piece: tranche approve ${what} ${open[0]}\n  if it isn't right:         tranche changes ${what} ${open[0]} --note "what to fix"\n  (add --fix to have Claude fix it right away)`);

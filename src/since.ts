@@ -21,8 +21,9 @@ export function lastApproval(api: Api, slug: string, number: string, by?: string
 }
 
 /** The version someone approved on GitHub, as if they had approved every piece of it here. */
-export async function asReview(api: Api, repo: string, slug: string, branch: string, a: Approval, title: string): Promise<Review> {
-  const base = api([`repos/${slug}/compare/${branch}...${a.commit}`, "--jq", ".merge_base_commit.sha"]);
+export async function asReview(api: Api, repo: string, slug: string, number: string, a: Approval, title: string): Promise<Review> {
+  // Measured from the branch the PR goes into. The newest version can start from an older commit than the approved one did.
+  const branch = api([`repos/${slug}/pulls/${number}`, "--jq", ".base.sha"]), base = api([`repos/${slug}/compare/${branch}...${a.commit}`, "--jq", ".merge_base_commit.sha"]);
   try { bring(repo, base, a.commit); } catch { throw new Error(`GitHub no longer has the version ${a.by} approved (${a.commit.slice(0, 8)}), so it can't be compared.`); }
   // Kept, so later versions can be compared with it even after a force-push.
   for (const x of [a.commit, base]) git(repo, ["update-ref", `refs/tranche/seen/${x}`, x]);

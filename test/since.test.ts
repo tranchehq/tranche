@@ -28,7 +28,7 @@ test("only what changed since the approval on GitHub is shown, without AI or any
   const state = (head: string, reviews: object[]) => writeFileSync(join(dir, "state.json"), JSON.stringify({ head, reviews }));
   program(dir, "gh", `const s = JSON.parse(require("fs").readFileSync(${JSON.stringify(join(dir, "state.json"))})), p = process.argv[3] ?? "";
 if (process.argv[2] !== "api") process.exit(0);
-console.log(p === "user" ? "me" : p.includes("/compare/") ? ${JSON.stringify(c.base)} : p.includes("/reviews") ? s.reviews.map((r) => JSON.stringify(r)).join("\\n") : p.includes("/events") ? JSON.stringify({ id: 1, state: "approved" }) : JSON.stringify({ title: "The PR", base: ${JSON.stringify(c.base)}, head: s.head }));`);
+console.log(p === "user" ? "me" : p.includes("/pulls/1") && process.argv[5] === ".base.sha" ? "tip" : p.includes("/compare/") ? ${JSON.stringify(c.base)} : p.includes("/reviews") ? s.reviews.map((r) => JSON.stringify(r)).join("\\n") : p.includes("/events") ? JSON.stringify({ id: 1, state: "approved" }) : JSON.stringify({ title: "The PR", base: ${JSON.stringify(c.base)}, head: s.head }));`);
   const run = (...args: string[]) => { const r = spawnSync(process.execPath, [join(import.meta.dirname, "..", "bin", "tranche.js"), ...args], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH, TRANCHE_HOME: home } }); return { ...r, all: r.stdout + r.stderr }; };
   const url = "https://github.com/o/r/pull/1", dropped = [review(1, "me", "DISMISSED", "2026-01-03T00:00:00Z", c.head)];
 
@@ -39,5 +39,7 @@ console.log(p === "user" ? "me" : p.includes("/compare/") ? ${JSON.stringify(c.b
   assert.match(mine.stdout, /-b30 = 30\n\+b30 = 30 \+ 1/); assert.doesNotMatch(mine.stdout, /a30 = 30/); assert.doesNotMatch(mine.all, /asking Claude/);
   // From here it's a normal review.
   assert.match(run("since", url).all, /already approved or sent back parts of this PR in Tranche/); const open = mine.all.match(/tranche approve \S+ (\d)/)![1]; assert.match(run("approve", url, open).all, /^.*Approved \d\./s);
+  git(c.repo, ["read-tree", c.head]); git(c.repo, ["update-index", "--force-remove", "a.py"]); const less = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim();
+  state(less, dropped); assert.match(run("since", url, "--by", "me").all, /0 lines to read since me.*Edits that were approved are no longer in it, in 1 file: a\.py/);
   assert.match(run("since").all, /which pull request/); assert.match(run("since", "nope").all, /isn't a GitHub pull request link/); assert.match(run("since", url, "--deep").all, /doesn't work with since/); assert.match(run(url, "--by", "x").all, /--by only works with since/);
 });
