@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { spent } from "./ai.ts";
 import { choose, program, where, type Choice } from "./choice.ts";
 import { main as actionMain, planComment } from "./action.ts";
-import { git, latin1, utf8, visible, withInput } from "./git.ts";
+import { git, latin1, readable, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith, readWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
@@ -51,11 +51,17 @@ const close = (a: string, b: string) => {
   let i = 0, j = 0; while (i < a.length && a[i] === b[i]) i++; while (j < Math.min(a.length, b.length) - i && a.at(-1 - j) === b.at(-1 - j)) j++;
   const x = a.slice(i, a.length - j), y = b.slice(i, b.length - j); return (x.length <= 1 && y.length <= 1) || (x.length === 2 && y === x[1] + x[0]);
 };
-const log = (s: string) => console.error("  " + s);
+const log = (s: string) => console.error("  " + visible(s));
+// Someone closed the output early, like `| head` does.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => { if (e.code === "EPIPE") process.exit(0); throw e; });
 /** Approvals live here, on this machine only. */
 const reviewFile = (key: string) => join(DATA, "reviews", key.replace(/[^\w.-]/g, "_") + ".json");
 const prKey = (url: string) => parsePr(url).slice(1).join("__").toLowerCase();
-const localKey = (repo: string, head: string) => `local__${basename(resolve(repo))}__${createHash("sha256").update(`${resolve(repo)}\0${head}`).digest("hex").slice(0, 12)}`;
+/** The real folder, so a link to it finds the same review. Reviews saved under the link by older versions are still found. */
+const localKey = (repo: string, head: string) => {
+  const key = (at: string) => `local__${basename(at)}__${createHash("sha256").update(`${at}\0${head}`).digest("hex").slice(0, 12)}`, real = key(realpathSync(repo)), old = key(resolve(repo));
+  return !existsSync(reviewFile(real)) && existsSync(reviewFile(old)) ? old : real;
+};
 
 const gh = (args: string[], input?: string) => {
   const run = (stdin: number | "ignore") => execFileSync(tool("gh")[0], ["api", ...args], { stdio: [stdin, "pipe", "pipe"] }).toString().trim();
@@ -94,15 +100,19 @@ async function fix(repo: string, r: Review, link: string | undefined, name: stri
   console.log(`Claude says:\n${said.replace(/^/gm, "  ")}\n`);
   if (!commit) { process.exitCode = 1; return console.log("It changed nothing, so there is nothing to review."); }
   const branch = saveFix(repo, name, commit), extra = outside(repo, r.head, commit, whole);
-  console.log(visible(utf8(git(repo, ["diff", "--no-color", "--no-ext-diff", r.head, commit]))));
+  console.log(readable(repo, r.head, commit));
   const list = (small: boolean) => extra.filter((x) => x.small === small).map((x) => `\n  - ${x.text}`).join("");
   if (list(false)) console.log(`⚠️ It also changed code you didn't send back:${list(false)}`);
   if (list(true)) console.log(`ℹ️ It also added tests or a few lines nearby, without removing anything:${list(true)}`);
   if (!extra.length) console.log("✅ It only changed code in the pieces you sent back.");
   console.log(`⚪ Nothing was run or tested${spent.usd ? `. About $${spent.usd.toFixed(2)} at API prices` : ""}.\n`);
   if (link) {
-    const [, owner, repoName, num] = parsePr(link), at = JSON.parse(gh([`repos/${owner}/${repoName}/pulls/${num}`, "--jq", "{ref: .head.ref, full: .head.repo.full_name}"]));
-    if (!at.full) return console.log(`It's on the branch ${branch} in ${repo}. The PR's own repository is gone, so it can't be added there.`);
+    const [, owner, repoName, num] = parsePr(link), here = `It's on the branch ${branch} in ${repo}.`;
+    let at: { ref: string; full: string | null };
+    try { at = JSON.parse(gh([`repos/${owner}/${repoName}/pulls/${num}`, "--jq", "{ref: .head.ref, full: .head.repo.full_name}"])); }
+    catch (e) { return console.log(`${here} Nothing was pushed. GitHub couldn't say where the PR comes from, so push it there yourself: ${visible(String((e as { stderr?: Buffer }).stderr || (e as Error).message).trim().split("\n")[0])}`); }
+    if (!at.full) return console.log(`${here} The PR's own repository is gone, so it can't be added there.`);
+    if (visible(at.ref) !== at.ref) return console.log(`${here} Nothing was pushed. The PR's branch has hidden characters in its name: ${visible(at.ref)}`);
     console.log(`Nothing was pushed. If it looks right, this adds it to the PR:\n  git -C ${quote(repo)} push https://github.com/${at.full} ${quote(`${branch}:refs/heads/${at.ref}`)}`);
   } else console.log(`It's on the branch ${branch}, and your own branch hasn't changed. If it looks right, switch to your branch and run:\n  git merge --ff-only ${quote(branch)}`);
   console.log(`Then see what's left to review: tranche ${again}`);
@@ -131,6 +141,7 @@ async function main() {
   const { values: v, positionals } = parseArgs({ allowPositionals: true, options: { repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, check: { type: "string" }, replan: { type: "boolean" }, deep: { type: "boolean" }, run: { type: "boolean" }, fix: { type: "boolean" }, version: { type: "boolean" }, "min-lines": { type: "string" }, "merge-check": { type: "boolean" }, note: { type: "string" }, ai: { type: "string" }, help: { type: "boolean" } } });
   // main..my-branch, in the repository this is run from.
   const at = ON_REVIEW.includes(positionals[0]) ? 1 : 0, range = positionals[at]?.includes("://") ? null : positionals[at]?.match(/^([^.\s]\S*?)\.\.\.?([^.\s]\S*)$/);
+  if (range || v.repo) need(["git"]);
   if (range && !v.repo) {
     try { v.repo = utf8(git(".", ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "")); } catch { throw new Error("run this inside the repository that has the branch."); }
     [, v.base, v.head] = range;
@@ -155,6 +166,8 @@ async function main() {
     if (!link && !(v.repo && v.head)) throw new Error(`which pull request? For example: tranche ${doing} https://github.com/owner/repo/pull/123${doing === "fix" ? "" : " 1"}`);
     if (v.note !== undefined && doing !== "changes") throw new Error(`--note only works when you ask for changes, so nothing was saved. To send it back: tranche changes ${link ?? range?.[0] ?? "..."} ${numbers[0] ?? 1} --note "..."`);
     if (v.fix && doing !== "changes") throw new Error(`--fix only works when you ask for changes, so nothing was saved.${doing === "fix" ? " To have Claude make the fix, use --run." : ""}`);
+    if (v.run && doing !== "fix") throw new Error(`--run only works with fix, so nothing was saved.${doing === "changes" ? " To have Claude make the fix right away, use --fix." : ""}`);
+    if ((v.note?.length ?? 0) > 5000) throw new Error("--note can have up to 5,000 characters, so nothing was saved.");
     const file = reviewFile(link ? prKey(link) : localKey(v.repo!, v.head!)), saved = load(file);
     const where = link ? repoFor(link) : v.repo!, again = link ?? (range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --base <branch> --head ${quote(v.head!)}`);
     const name = (link ? parsePr(link).slice(2).join("-") : v.head!).replace(/[^\w-]+/g, "-");
@@ -173,8 +186,7 @@ async function main() {
       if (numbers.length !== 1 || !commit) throw new Error(saved.commits ? `Choose one piece from 1 to ${saved.commits.length}.` : "Make the report again first, then try this.");
       // Escape codes in the code itself could repaint the terminal, so they're shown as symbols.
       const color = process.stdout.isTTY && !process.env.NO_COLOR, paint = (l: string) => (/^(\+\+\+|---|diff |index )/.test(l) ? `\x1b[1m${l}\x1b[m` : l[0] === "+" ? `\x1b[32m${l}\x1b[m` : l[0] === "-" ? `\x1b[31m${l}\x1b[m` : l.startsWith("@@") ? `\x1b[36m${l}\x1b[m` : l);
-      // The PR's own .gitattributes could call its code binary, which would hide it. This makes Git read them from an empty folder.
-      const code = visible(utf8(git(where, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${commit}^`, commit], undefined, { GIT_ATTR_SOURCE: git(where, ["mktree"], "").trim() }))), shown = color ? code.split("\n").map(paint).join("\n") : code;
+      const code = readable(where, `${commit}^`, commit), shown = color ? code.split("\n").map(paint).join("\n") : code;
       if (!process.stdout.isTTY) return void process.stdout.write(shown);
       const id = git(where, ["hash-object", "-w", "--stdin"], latin1(shown)).trim();
       process.exitCode = spawnSync(tool("git")[0], ["-C", where, "-p", "cat-file", "blob", id], { stdio: "inherit" }).status ?? 1;
@@ -184,15 +196,15 @@ async function main() {
     if (v.fix && doing === "changes" && !v.note?.trim()) throw new Error("say what's wrong, using --note.");
     if (doing === "undo") {
       const { review, found } = undo(saved, numbers); save(file, review);
-      return console.log(found.length ? `Took back what was decided about ${found.map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")}. ${found.length > 1 ? "They count" : "It counts"} as not reviewed now.` : "Nothing was decided about that yet, so there's nothing to take back.");
+      return console.log(found.length ? `Took back what was decided about ${found.map((n) => `${n}. ${visible(saved.pieces[n - 1].title)}`).join("; ")}. ${found.length > 1 ? "They count" : "It counts"} as not reviewed now.` : "Nothing was decided about that yet, so there's nothing to take back.");
     }
-    const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim().slice(0, 500) : undefined);
+    const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim() : undefined);
     save(file, marked);
     // The mark is for the version that was read, so say so if there's a newer one.
     let latest = ""; try { latest = link ? gh([`repos/${parsePr(link)[1]}/${parsePr(link)[2]}/pulls/${parsePr(link)[3]}`, "--jq", ".head.sha"]) : git(where, ["rev-parse", `${v.head}^{commit}`]).trim(); } catch { /* offline, or the branch is gone */ }
     if (/^[0-9a-f]{40}$/.test(latest) && latest !== saved.head) log(`⚠️ There are newer commits (${latest.slice(0, 8)}). This marks the version you split, ${saved.head.slice(0, 8)}. To see what's new: tranche ${again}`);
     if (doing === "changes" && v.fix) return fix(where, marked, link, name, title, numbers, to, again);
-    return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${saved.pieces[n - 1].title}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
+    return console.log(`${doing === "changes" ? "Asked for changes in" : "Approved"} ${[...new Set(numbers)].map((n) => `${n}. ${visible(saved.pieces[n - 1].title)}`).join("; ")} (as of ${saved.head.slice(0, 8)}). Saved on this computer only; nothing was posted to GitHub.`);
   }
   if (positionals[0] === "share" && !positionals[1]) throw new Error("which pull request? For example: tranche share https://github.com/owner/repo/pull/123");
   if (positionals[0] === "share") return console.log(`Shared: ${share(positionals[1] ?? "")}`);
@@ -220,7 +232,8 @@ async function main() {
     const base = ((): string => {
       try { git(v.repo!, ["rev-parse", "--verify", `${v.base}^{commit}`]); } catch { throw new Error(`there's no branch or commit called ${v.base} here.`); }
       try { return git(v.repo!, ["merge-base", v.base!, head]).trim(); } catch { throw new Error(`${v.base} and ${v.head} have no commit in common here. If this copy was cloned with --depth, run git fetch --unshallow first.`); }
-    })(), name = "local-" + v.head!.replace(/[^\w.-]+/g, "-");
+    })(), plain = v.head!.replace(/[^\w.-]+/g, "-"), name = `local-${plain}${plain === v.head ? "" : "-" + createHash("sha256").update(v.head!).digest("hex").slice(0, 6)}`;
+    if (git(v.repo!, ["for-each-ref", "refs/heads/tranche"]).split("\n").some((l) => l.endsWith("\trefs/heads/tranche"))) throw new Error("there's a branch called tranche here, so Git can't make the branches for the pieces, which are called tranche/... Rename it first: git branch -m tranche another-name");
     // The first commit says what a branch is for. The last one is often just "fix review comments".
     const title = utf8(git(v.repo!, ["log", "--reverse", "--first-parent", "--format=%s", `${base}..${head}`]).split("\n")[0]) || v.head!;
     return { repo: v.repo!, base, head, title, label: `${name}-${head.slice(0, 8)}`, from: range ? `${quote(v.base!)}..${quote(v.head!)}` : `--repo ${quote(v.repo!)} --head ${quote(v.head!)}`, replaces: new RegExp(`^tranche/${name.replaceAll(".", "\\.")}-[0-9a-f]{8}/\\d+$`) };
@@ -232,7 +245,8 @@ async function main() {
   } catch { /* no branch is checked out, or there are no files here */ }
   const done = await analyze(src, { url: positionals[0], before, reuse: (approvals.length > 0 || (!!v.deep && before?.head === src.head)) && !v.replan, check: v.check, cfg, to, advise: adviseWith({ ...to, about: src.label }), read: v.deep ? readWith({ ...to, about: src.label }) : undefined, log }), { c, plan, rows, md } = done;
   mkdirSync(join(DATA, "reports"), { recursive: true });
-  const file = join(DATA, "reports", src.label);
+  // Two projects can have the same name.
+  const file = join(DATA, "reports", positionals[0] ? parsePr(positionals[0]).slice(1).join("-") : src.label);
   writeFileSync(file + ".md", md);
   writeFileSync(file + ".json", JSON.stringify({ source: src, attempts: plan.attempts, merged: plan.merged, seconds: (Date.now() - t0) / 1000, pieces: rows }, null, 2));
   remember(saved, done, src.title, before);
@@ -242,4 +256,4 @@ async function main() {
   if (open.length) log(`once you've read a piece: tranche approve ${what} ${open[0]}\n  if it isn't right:         tranche changes ${what} ${open[0]} --note "what to fix"\n  (add --fix to have Claude fix it right away)`);
   log(`${plan.attempts} planning attempt(s), ${Math.round((Date.now() - t0) / 1000)}s${spent.usd ? `, about $${spent.usd.toFixed(2)} at API prices` : ""}. Saved ${file}.md; each piece is also a branch, ${rows[0].branch.replace(/\d+$/, "")}1${rows.length > 1 ? ` to ${rows.length}` : ""}, in ${resolve(c.repo)}`);
 }
-main().catch((e) => { console.error("tranche: " + (e.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? `there's no option ${e.message.match(/'(.+?)'/)?.[1] ?? "like that"}. To see them all: tranche --help` : (e as Error).message)); process.exitCode = 1; });
+main().catch((e) => { console.error("tranche: " + visible(e.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? `there's no option ${e.message.match(/'(.+?)'/)?.[1] ?? "like that"}. To see them all: tranche --help` : (e as Error).message)); process.exitCode = 1; });

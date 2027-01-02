@@ -55,9 +55,19 @@ export function fixMessage(title: string, sent: Sent[]): string {
 export function outside(repo: string, head: string, fixed: string, { sent, all }: Whole): { text: string; small: boolean }[] {
   const near = (u: Unit, f: Unit, by: number) => u.path === (f.oldPath ?? f.path) && (u.kind !== "edit" || f.kind !== "edit" || (f.oldStart <= u.newStart + u.newCount + by && u.newStart <= f.oldStart + f.oldCount + by));
   const mine = sent.flatMap((p) => p.units), numbers = new Set(sent.map((p) => p.number)), out = new Map<string, boolean>();
+  /** The lines a fix replaced that are in an edit, rather than only next to it. */
+  const hits = (u: Unit, f: Unit) => near(u, f, 0) && (u.kind !== "edit" || f.kind !== "edit" || (f.oldStart < u.newStart + u.newCount && u.newStart < f.oldStart + f.oldCount));
+  /** Whether all of it is at most three lines from what was sent back. A whole file is only expected to go if all of it was sent back. */
+  const expected = (f: Unit) => {
+    const close = mine.filter((u) => near(u, f, 3));
+    if (f.kind !== "edit" || close.some((u) => u.kind !== "edit")) return close.some((u) => u.kind !== "edit");
+    for (let n = f.oldStart; n < f.oldStart + f.oldCount; n++) if (!close.some((u) => n >= u.newStart - 3 && n <= u.newStart + u.newCount + 3)) return false;
+    return close.length > 0;
+  };
   for (const f of readChange(repo, head, fixed).units) {
-    if (mine.some((u) => near(u, f, 3))) continue;
-    const owners = all.filter((p) => !numbers.has(p.number) && p.units.some((u) => near(u, f, 0))), owner = owners.find((p) => p.approved) ?? owners[0];
+    const beside = mine.some((u) => near(u, f, 3)), owners = all.filter((p) => !numbers.has(p.number) && p.units.some((u) => (beside ? hits(u, f) : near(u, f, 0))));
+    if (!owners.length && expected(f)) continue;
+    const owner = owners.find((p) => p.approved) ?? owners[0];
     const small = !f.special && !f.removed && !owner?.approved && ((isTest(f.path) && (f.kind === "edit" || f.kind === "new")) || (f.kind === "edit" && f.added <= 10 && mine.some((u) => u.path === f.path)));
     const what = f.kind === "edit" ? `line ${Math.max(1, f.newStart)}` : f.kind === "new" ? "a new file" : f.kind === "deleted" ? "deleted" : f.kind === "renamed" ? `renamed from ${name(f.oldPath!)}` : "changed";
     const text = `${name(f.path)}: ${what}${owner ? `, in piece ${owner.number}${owner.approved ? ", which you approved" : ""}` : ""}`;
@@ -79,7 +89,7 @@ export const claudeFixer = (to: Choice): Fixer => (prompt, dir) => new Promise((
   const [bin, before] = tool("claude"), args = ["-p", "--restricted", "--model", to.model || "sonnet", "--tools", "Read,Edit,Write,Glob,Grep", "--permission-mode", "acceptEdits", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json"];
   const p = withInput(noMentions(text), (stdin) => spawn(bin, [...before, ...args], { cwd: dir, timeout: 900_000, stdio: [stdin, "pipe", "pipe"], env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } }));
   let out = "", err = "";
-  p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d)); p.on("error", fail);
+  p.stdout!.setEncoding("utf8").on("data", (d) => (out += d)); p.stderr!.setEncoding("utf8").on("data", (d) => (err += d)); p.on("error", fail);
   p.on("close", (_, killed) => {
     if (killed) return fail(new Error("Claude was stopped because it took more than 15 minutes. Nothing was changed."));
     if (/unknown option/.test(err)) return fail(new Error("your Claude Code is too old to do this safely. Run: claude update"));
@@ -93,7 +103,7 @@ export async function runFix(repo: string, head: string, prompt: string, message
   const top = mkdtempSync(join(tmpdir(), "tranche-fix-")), dir = join(top, "code"), at = utf8(git(repo, ["rev-parse", "--absolute-git-dir"]).replace(/\r?\n$/, ""));
   mkdirSync(dir);
   // The copy has no .git folder, so nothing written to it can change how Git runs here. Links become plain files, so they lead nowhere.
-  const env = { GIT_INDEX_FILE: join(top, "index"), GIT_DIR: at, GIT_WORK_TREE: dir }, inside = (...args: string[]) => git(dir, ["-c", "core.symlinks=false", "-c", "core.bare=false", "-c", `core.hooksPath=${join(top, "none")}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", ...args], undefined, env);
+  const env = { GIT_INDEX_FILE: join(top, "index"), GIT_DIR: at, GIT_WORK_TREE: dir, /* Files come out and go back in byte for byte, whatever .gitattributes says. */ GIT_ATTR_SOURCE: git(repo, ["mktree"], "").trim() }, inside = (...args: string[]) => git(dir, ["-c", "core.symlinks=false", "-c", "core.bare=false", "-c", `core.hooksPath=${join(top, "none")}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.attributesFile=/dev/null", "-c", "core.sparseCheckout=false", "-c", "core.longpaths=true", ...args], undefined, env);
   try {
     inside("read-tree", "-m", "-u", head);
     const said = visible(await fixer(prompt, dir)).trim();

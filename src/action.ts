@@ -56,10 +56,10 @@ export const hasPlan = (body: string, bot: boolean) => { if (!bot) return parseC
 /** Someone else's comment, so nothing in it is trusted beyond being a way to group the edits. */
 function readPlan(body: string): Review | undefined {
   const x = unpack(body.slice(body.indexOf("\n") + 1)) as unknown as Review | undefined, text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
-  if (!x || !Array.isArray(x.pieces) || !x.pieces.length || x.pieces.length > 50) return undefined;
+  if (!x || !Array.isArray(x.pieces) || !x.pieces.length || x.pieces.length > 500) return undefined;
   const pieces = x.pieces.map((p) => ({
     title: text(p?.title, 120) || "Untitled", purpose: text(p?.purpose, 1000), reason: text(p?.reason, 1000), ...(p?.about ? { about: text(p.about, 16) } : {}), ...(Array.isArray(p?.bugs) ? { bugs: p.bugs.slice(0, 20).map((b) => text(b, 600)).filter(Boolean) } : {}), ...(p?.read ? { read: text(p.read, 17) } : {}), risk: ["low", "medium", "high"].includes(p?.risk) ? p.risk : "high",
-    edits: (Array.isArray(p?.edits) ? p.edits : []).map((e) => ({ print: text(e?.print, 80), path: text(e?.path, 4096), at: Number(e?.at) || 0, blob: "", of: 0 })),
+    edits: (Array.isArray(p?.edits) ? p.edits : []).map((e) => ({ print: text(e?.print, 80), path: text(e?.path, 4096), at: Number.isFinite(e?.at) ? e.at : 0, blob: "", of: 0 })),
   }));
   return { head: text(x.head, 64), pieces, approvals: [] };
 }
@@ -67,15 +67,20 @@ function readPlan(body: string): Review | undefined {
 export type Command = { kind: "run" | "approve"; numbers: number[] } | { kind: "changes"; numbers: number[]; said: string } | { kind: "plan"; numbers: number[]; plan: Review } | { kind: "unknown"; numbers: number[]; said: string };
 /** Piece numbers the way people write them: `1 3`, `1-3`, `#1, #2 and 4`. */
 const ONE = "#?\\d{1,4}(?:[ \\t]*-[ \\t]*#?\\d{1,4})?", LIST = `${ONE}(?:(?:[ \\t]*,[ \\t]*(?:and[ \\t]+)?|[ \\t]+(?:and|&)[ \\t]+|[ \\t]+)${ONE})*`;
-const APPROVE = new RegExp(`^/tranche[ \\t]+approve[ \\t]+(${LIST})$`), CHANGES = new RegExp(`^/tranche[ \\t]+changes[ \\t]+(${LIST})(?:[ \\t]*(?::|\\r?\\n)|[ \\t]+|$)([\\s\\S]*)$`);
-const listed = (s: string): number[] | undefined => { const out = [...s.matchAll(/(\d+)(?:[ \t]*-[ \t]*#?(\d+))?/g)].map(([, a, b]) => (b && +b < +a ? undefined : Array.from({ length: +(b ?? a) - +a + 1 }, (_, i) => +a + i))); return out.includes(undefined) ? undefined : out.flat() as number[]; };
+const APPROVE = new RegExp(`^/tranche[ \\t]+approve[ \\t]+(${LIST})$`, "i"), CHANGES = new RegExp(`^/tranche[ \\t]+changes[ \\t]+(${LIST})(?:[ \\t]*(?::|\\r?\\n)|[ \\t]+|$)([\\s\\S]*)$`, "i");
+const listed = (s: string): number[] | undefined => {
+  const out = new Set<number>();
+  for (const [, a, b = a] of s.matchAll(/(\d+)(?:[ \t]*-[ \t]*#?(\d+))?/g)) { if (+b < +a || +b > 1000) return undefined; for (let n = +a; n <= +b; n++) out.add(n); }
+  return [...out];
+};
+/** Whether a comment is meant for Tranche. Quick, so it's safe to ask about anyone's comment. GitHub's own filter ignores capitals too. */
+const forUs = (body: string) => /^\/tranche(?!\w)/i.test(body);
 export function parseCommand(body: string): Command | undefined {
   // GitHub only starts Tranche for comments that begin with the command, so one that doesn't could be deleted without Tranche noticing.
-  if (/^\s/.test(body)) return undefined;
-  const text = body.trim(), unknown: Command = { kind: "unknown", numbers: [], said: text.split(/\r?\n/)[0].slice(0, 60) };
+  if (!forUs(body)) return undefined;
+  const text = body.trim(), unknown: Command = { kind: "unknown", numbers: [], said: text.split(/[\r\n]/)[0].slice(0, 60) };
   if (/^\/tranche plan\r?\n/.test(body)) { const plan = readPlan(body); return plan ? { kind: "plan", numbers: [], plan } : unknown; }
-  if (!/^\/tranche(\s|$)/.test(text)) return undefined;
-  if (text === "/tranche") return { kind: "run", numbers: [] };
+  if (/^\/tranche$/i.test(text)) return { kind: "run", numbers: [] };
   const yes = listed(text.match(APPROVE)?.[1] ?? ""), ask = text.match(CHANGES), no = listed(ask?.[1] ?? "");
   // Words after an approval could be a condition, like "but not 2", so that isn't taken as one.
   if (yes?.length) return { kind: "approve", numbers: yes };
@@ -104,7 +109,7 @@ export function render(r: Result, url: string, state: State, notes: string[], me
     ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map(codeName).join(", ")}${mergeCheck && orphans(state.review).length ? ". Approving any piece confirms that this is fine." : ""}`, ""] : []),
     ...(r.review?.dropped ?? []).slice(0, 10).flatMap((d) => [`ℹ️ ${safe(d.piece)} was sent back, and it's no longer in the PR: ${d.paths.slice(0, 10).map(codeName).join(", ")}`, ""]),
     ...(detail >= 0 ? rows.flatMap((x, i) => [
-      `<details><summary><b>${i + 1}. ${safe(x.title).replace(/`([^`]+)`/g, (_, t) => `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`)}</b></summary>`, "",
+      `<details><summary><b>${i + 1}. ${/* Markdown does nothing in here, so its backslashes would show. */ safe(x.title).replace(/`([^`]+)`|\\([\\[\]*_~`|!])/g, (_, t, sign) => (sign ?? `<code>${t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\\|", "|")}</code>`))}</b></summary>`, "",
       ...(x.review && x.review.state !== "unreviewed" ? describe(x.review, { max: detail, clean: safe, rest: `[See every change since it was last read](${url}/files/${x.review.from}..${c.head})` }) : []),
       safe(x.purpose), "", ...(x.why ? [`**Check:** ${safe(x.why)}`, ""] : []), ...(x.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${safe(x.oldAdvice)}`, ""] : []), ...bugList(x, safe),
       ...x.paths.slice(0, 15).map((p) => file(x, p)), ...(x.paths.length > 15 ? [`- and ${x.paths.length - 15} more files`] : []), "", "</details>", "",
@@ -157,31 +162,39 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   const comments: Comment[] = [];
   for (let page = 1; ; page++) { const got: Comment[] = await api("GET", `/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`); comments.push(...got); if (got.length < 100) break; }
   // Only a comment written by this bot counts, so nobody can post their own approvals.
-  const mine = comments.find((x) => x.user?.login === BOT && x.user.type === "Bot" && unpack(x.body)), old = mine && unpack(mine.body);
-  const changedBy = mine && await meddler(api, mine.node_id, log);
-  let todo = comments.filter((x) => x.id > (old?.last ?? 0) && x.user?.type === "User").flatMap((x) => { const cmd = parseCommand(x.body); return cmd ? [{ ...cmd, comment: x }] : []; });
+  const bots = comments.filter((x) => x.user?.login === BOT && x.user.type === "Bot"), stored = bots.find((x) => unpack(x.body)), old = stored && unpack(stored.body);
+  // An edit can also break what's stored. The PR was split before, so it still is, and nothing that was decided gets lost quietly.
+  const mine = stored ?? bots.find((x) => /^### Tranche: /m.test(x.body)), broken = !!mine && !stored;
+  const changedBy = mine && (await meddler(api, mine.node_id, log) ?? (broken ? "Someone" : undefined));
+  let todo = comments.filter((x) => x.id > (old?.last ?? 0) && x.user?.type === "User" && forUs(x.body));
   // Whoever edited it could also have reset which commands were handled, so old ones aren't read again.
-  if (changedBy) todo = todo.filter((x) => x.kind === "plan");
+  if (changedBy) todo = todo.filter((x) => /^\/tranche plan\r?\n/.test(x.body));
   // GitHub's own count can be behind a push, so a merge check counts the lines itself.
   const big = minLines !== undefined && !pr.draft && (mergeCheck || pr.additions + pr.deletions >= minLines), wait = () => tell("pending", "Waiting until this draft is ready for review", pr.head.sha);
-  if (!old && !todo.length && !big) { await wait(); return "no plan shared yet"; }
+  if (!mine && !todo.length && !big) { await wait(); return "no plan shared yet"; }
 
   let review = old?.review, by = old?.by ?? "", replanned = false, asked = false;
   const notes: string[] = [], who = new Map<string, boolean>();
-  if (review && changedBy) { review = { ...review, approvals: [] }; notes.push(`⚠️ ${safe(changedBy)} edited this comment, which stores the approvals. They were cleared, so please approve again.`); }
+  /** Only "not found" means no. Any other error stops this run, so that the next one tries again instead of dropping what somebody said. */
+  const mayWrite = async (login: string) => {
+    if (!who.has(login)) who.set(login, await api("GET", `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`).then((p) => ["admin", "write"].includes(p.permission), (e) => { if (/said 404/.test((e as Error).message)) return false; throw e; }));
+    return who.get(login)!;
+  };
+  if (changedBy && (review || broken)) { if (review) review = { ...review, approvals: [] }; notes.push(`⚠️ ${safe(changedBy)} edited this comment, which stores the approvals. They were cleared, so please approve again.`); }
   // Every stored decision needs the comment it came from, still there and never edited.
   if (review) {
     const real = (m: Review["approvals"][number]) => comments.some((x) => x.user?.type === "User" && x.user.login === m.by && x.created_at === m.when && x.updated_at === x.created_at && parseCommand(x.body)?.kind === (m.asks === undefined ? "approve" : "changes"));
     const lost = review.approvals.filter((m) => !real(m));
     review = { ...review, approvals: review.approvals.filter(real) };
     for (const by of new Set(lost.map((m) => m.by))) notes.push(`⚠️ ${safe(by)}'s earlier decision no longer counts, because the comment it came from was edited or deleted.`);
+    for (const by of new Set(review.approvals.map((m) => m.by))) if (!await mayWrite(by)) { review = { ...review, approvals: review.approvals.filter((m) => m.by !== by) }; notes.push(`⚠️ ${safe(by)}'s earlier decision no longer counts, because only people with write access can decide.`); }
   }
-  for (const { comment, ...cmd } of todo) {
-    const { kind, numbers } = cmd;
+  for (const comment of todo) {
     const login = comment.user!.login, react = (content: string) => api("POST", `/repos/${repo}/issues/comments/${comment.id}/reactions`, { content }).catch(() => {});
-    const no = async (why: string) => { notes.push(`⚠️ ${safe(login)}'s \`${cmd.kind === "unknown" ? cmd.said.replace(/[^\w\s/#&:;,.!?'()-]/g, "") : `/tranche ${kind === "run" ? "" : kind}`.trimEnd()}\` wasn't counted: ${why}`); await react("confused"); };
-    if (!who.has(login)) who.set(login, await api("GET", `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`).then((p) => ["admin", "write"].includes(p.permission), () => false));
-    if (!who.get(login)) { await no("only people with write access can do that."); continue; }
+    // Checked before the rest is read, so a stranger's comment can't keep Tranche busy.
+    const may = await mayWrite(login), cmd: Command = may ? parseCommand(comment.body)! : { kind: "unknown", numbers: [], said: comment.body.match(/^\/tranche( (approve|changes|plan)\b)?/i)![0] }, { kind, numbers } = cmd;
+    const no = async (why: string) => { notes.push(`⚠️ ${safe(login)}'s \`${cmd.kind === "unknown" ? cmd.said.replace(/[^\w\s/#&:;,.!?'()-]/g, "").replace(/\s+/g, " ") : `/tranche ${kind === "run" ? "" : kind}`.trimEnd()}\` wasn't counted: ${why}`); await react("confused"); };
+    if (!may) { await no("only people with write access can do that."); continue; }
     if (cmd.kind === "unknown") { await no(/^\/tranche\s+undo\b/.test(cmd.said) ? "to take back a decision here, delete the comment that made it." : "Tranche doesn't understand it. Write it like `/tranche approve 1 3` or `/tranche changes 1: what to fix`, with nothing after the numbers of an approval."); continue; }
     if (cmd.kind === "plan") { review = { ...cmd.plan, approvals: review?.approvals ?? [] }; by = login; replanned = true; await react("+1"); continue; }
     if (kind === "run") { asked = true; await react("+1"); continue; }
@@ -196,8 +209,8 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
       await react("+1"); } catch (e) { await no((e as Error).message); }
   }
 
-  if (!review && !asked && !big) { await wait(); return "no plan shared yet"; }
-  const src = fetch(url), last = Math.max(old?.last ?? 0, ...(changedBy ? comments : todo.map((t) => t.comment)).map((x) => x.id));
+  if (!review && !asked && !big && !broken) { await wait(); return "no plan shared yet"; }
+  const src = fetch(url), last = Math.max(old?.last ?? 0, ...(changedBy ? comments : todo).map((x) => x.id));
   // A PR can end up with no changes, for example when they were merged another way. The decisions are kept in case there are some again.
   if (git(src.repo, ["rev-parse", `${src.base}^{tree}`]) === git(src.repo, ["rev-parse", `${src.head}^{tree}`])) {
     const kept: State = { review: review!, by, shown: now().toISOString(), last };
@@ -214,7 +227,7 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   const r = await analyze(src, { url, before: review, reuse: !!review && (!!by || review.approvals.length > 0), to: { ai: "none" }, cfg, log });
   // Lock files and other generated code can make a small change look big.
   const lines = r.rows.reduce((a, x) => a + x.toReview, 0);
-  if (!review && !asked && lines < minLines!) {
+  if (!review && !asked && !broken && lines < minLines!) {
     const n = (x: number, one: string, many: string) => `${x} ${x === 1 ? one : many}`, made = r.rows.reduce((a, x) => a + x.generated, 0), moved = r.rows.reduce((a, x) => a + x.moved, 0);
     const read = new Set(r.c.units.filter((u) => u.added || u.removed).map((u) => u.path)), blank = r.c.files.filter((f) => !read.has(f.path) && (f.oldSha !== f.newSha || f.oldMode !== f.newMode)).length;
     const more = [...(made ? [n(made, "generated line", "generated lines")] : []), ...(moved ? [n(moved, "moved line", "moved lines")] : []), ...(blank ? [n(blank, "file without text changes", "files without text changes")] : [])];
@@ -232,6 +245,27 @@ async function pass({ api, repo, number, minLines, mergeCheck, fetch = fetchPr, 
   return mine ? "updated" : "posted";
 }
 
+/** GitHub's API. A short outage is waited out, because a run that dies can leave an old green check behind. */
+export function github(env: NodeJS.ProcessEnv, fetch = globalThis.fetch, wait = (ms: number) => new Promise<void>((ok) => { setTimeout(ok, ms); })): Api {
+  return async (method, path, body) => {
+    // Sending a comment or a reaction again could post it twice.
+    const again = method !== "POST" || path === "/graphql" || path.includes("/statuses/");
+    for (let tries = 1; ; tries++) {
+      let why: string, pause = 1000 * 3 ** (tries - 1);
+      try {
+        const r = await fetch(path === "/graphql" ? env.GITHUB_GRAPHQL_URL! : `${env.GITHUB_API_URL}${path}`, { method, headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "tranche" }, body: body === undefined ? undefined : JSON.stringify(body) });
+        if (r.ok) return r.status === 204 ? undefined : await r.json();
+        const said = (await r.text()).slice(0, 300), slow = r.status === 429 || (r.status === 403 && /rate limit/i.test(said));
+        why = `GitHub said ${r.status} for ${method} ${path}: ${said}`;
+        if (slow) pause = Math.min(60, Number(r.headers.get("retry-after")) || 20) * 1000;
+        else if (r.status < 500) tries = Infinity;
+      } catch (e) { why = `couldn't reach GitHub for ${method} ${path}: ${(e as Error).message}`; }
+      if (!again || tries >= 4) throw new Error(why);
+      await wait(pause);
+    }
+  };
+}
+
 export async function main() {
   const env = process.env, event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8")), number = event.pull_request?.number ?? (event.issue?.pull_request ? event.issue.number : undefined);
   if (!number) return console.log("Not a pull request, so there is nothing to do.");
@@ -243,12 +277,8 @@ export async function main() {
   // With pull_request, GitHub doesn't let runs for forks take a green check back, and skips commits that say [skip ci].
   if (mergeCheck && env.GITHUB_EVENT_NAME === "pull_request") throw new Error("merge-check needs `pull_request_target` in the workflow file instead of `pull_request`. See https://github.com/tranchehq/tranche/blob/main/docs/github.md");
   // GitHub drops a waiting run when a newer one arrives. So with the merge check on, every run does everything, in case it replaced one that mattered.
-  if (!mergeCheck && event.comment && !/^\/tranche\b/.test(event.comment.body)) return console.log("Not a Tranche command.");
-  const api: Api = async (method, path, body) => {
-    const r = await globalThis.fetch(path === "/graphql" ? env.GITHUB_GRAPHQL_URL! : `${env.GITHUB_API_URL}${path}`, { method, headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "tranche" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (!r.ok) throw new Error(`GitHub said ${r.status} for ${method} ${path}: ${(await r.text()).slice(0, 300)}`);
-    return r.status === 204 ? undefined : r.json();
-  };
+  if (!mergeCheck && event.comment && !forUs(event.comment.body)) return console.log("Not a Tranche command.");
+  const api = github(env);
   try { console.log(await run({ api, repo: env.GITHUB_REPOSITORY!, number, server: env.GITHUB_SERVER_URL, ...(min ? { minLines: Number(min) } : {}), mergeCheck })); }
   catch (e) {
     // GitHub never lets a run started by a fork or by Dependabot write anything. Failing would only put a red cross on the PR.

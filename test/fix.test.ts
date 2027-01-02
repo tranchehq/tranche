@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -68,4 +68,22 @@ test("sending a piece back, from the command to the next report", () => {
   assert.equal(git("log", "-1", "--format=%an %s", "tranche-fix/feat-x-2").stdout.trim(), "Sam Address review: still broken"); assert.equal(git("status", "--porcelain").stdout, "");
   git("merge", "-q", "--ff-only", "tranche-fix/feat-x-2"); assert.match(T({}, "fix", X).all, /has changed since the last report/); const next = T({}, X).stdout; assert.match(next, /1 still approved.*1 changed \(2 lines to read; 1 piece you sent back\)/); assert.doesNotMatch(next, /changed since then too/);
   T({}, "changes", X, "2", "--note", "no"); save("a9\n", "b9\n"); assert.match(T({}, X).stdout, /You sent back piece 2, but piece 1 changed since then too/);
+});
+
+test("a fix that reaches approved lines or removes the file is named, even right beside the piece", async () => {
+  const lines = body("a"); lines[4] = "five\n"; lines[9] = "ten\n";
+  const c = change({ "a.txt": body("a").join("") }, { "a.txt": lines.join("") }), all = c.units.map((u, i) => ({ number: i + 1, approved: i === 1, units: [u] })), w = { sent: [{ number: 1, title: "T", said: ["wrong"], units: all[0].units }], all };
+  const see = async (edit: (d: string) => void) => { const r = await runFix(c.repo, c.head, "p", "m\n", async (_, d) => { edit(d); return ""; }); return outside(c.repo, c.head, r.commit!, w).map((x) => `${x.small ? "small" : "WARN"} ${x.text}`); };
+  const wrote = (from: number, to: number, s: string) => (d: string) => { const b = [...lines]; b.splice(from, to - from, s); writeFileSync(join(d, "a.txt"), b.join("")); };
+  assert.deepEqual(await see(wrote(4, 5, "fixed\n")), []); assert.deepEqual(await see(wrote(4, 8, "fixed\n")), [], "a few lines around it are expected");
+  assert.deepEqual(await see(wrote(4, 10, "all new\n")), ["WARN `a.txt`: line 5, in piece 2, which you approved"]);
+  assert.match((await see((d) => rmSync(join(d, "a.txt"))))[0], /^WARN `a\.txt`: deleted, in piece 2, which you approved/);
+});
+
+test("the copy has every file, and only what the AI changed is saved", async () => {
+  const c = change({ "in/a.txt": "a\n", "out/b.txt": "b\n", "w.txt": "w\r\n" }, { "out/b.txt": "b2\n", ".gitattributes": "*.txt text\n" });
+  git(c.repo, ["sparse-checkout", "set", "--cone", "in"]);
+  const go = (edit: (d: string) => void) => runFix(c.repo, c.head, "p", "m\n", async (_, d) => { edit(d); return ""; });
+  const r = await go((d) => { assert.equal(readFileSync(join(d, "out/b.txt"), "utf8"), "b2\n"); writeFileSync(join(d, "out/b.txt"), "b3\n"); });
+  assert.equal(git(c.repo, ["diff", "--name-only", c.head, r.commit!]).trim(), "out/b.txt"); assert.equal((await go(() => {})).commit, undefined, "line endings stay as they are");
 });

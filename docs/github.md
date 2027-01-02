@@ -137,7 +137,7 @@ For a new split, run `tranche --replan` with the link, then `tranche share` agai
 
 ## What counts as an approval
 
-- Only people with write access can share a plan, ask for one or approve, and nobody can approve their own PR.
+- Only people with write access can share a plan, ask for one or approve, and nobody can approve their own PR. If someone loses write access, their earlier decisions stop counting the next time Tranche runs.
 - Someone who pushes commits to another person's PR can still approve it, including their own part.
 - An approval covers the version shown when the comment was posted. If the plan had just changed, Tranche asks you to look again.
 - The latest decision on a piece counts. If someone approves a piece after a teammate asked for changes, the plan says so.

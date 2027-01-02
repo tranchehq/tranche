@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hasPlan, pack, parseCommand, planComment, run, safe, unpack, type Api } from "../src/action.ts";
+import { gzipSync } from "node:zlib";
+import { github, hasPlan, pack, parseCommand, planComment, run, safe, unpack, type Api } from "../src/action.ts";
 import { git } from "../src/git.ts";
 import { approve, snapshot } from "../src/review.ts";
 import { readChange } from "../src/units.ts";
@@ -12,8 +13,10 @@ const BOT = { login: "github-actions[bot]", type: "Bot" }, T0 = Date.parse("2026
 /** A pretend GitHub holding one PR, two files, and whatever people comment. */
 function world() {
   const c = change({ "k.txt": "k\n" }, { "a.py": L("a"), "b.py": L("b") });
-  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined, check: false, statuses: [] as any[], twins: [] as any[], ref: "fix", broken: false };
+  const w = { c, base: c.base, head: c.head, clock: 0, comments: [] as any[], reactions: [] as string[], editor: { login: "github-actions", __typename: "Bot" } as any, draft: false, minLines: undefined as number | undefined, check: false, statuses: [] as any[], twins: [] as any[], ref: "fix", broken: false, flaky: false, left: "" };
   const api: Api = async (method, path, body: any) => {
+    if (path.endsWith("/permission") && w.flaky) { w.flaky = false; throw new Error(`GitHub said 502 for ${path}`); }
+    if (path.endsWith("/permission") && path.includes(`/${w.left}/`)) return { permission: "read" };
     if (path.endsWith("/permission")) return { permission: { sam: "write", ann: "admin", dev: "write" }[path.split("/").at(-2)!] ?? "read" };
     if (path.endsWith("/reactions")) return void w.reactions.push(body.content);
     if (path === "/graphql") return w.editor === "broken" ? { errors: [{ message: "no" }] } : { data: { node: { editor: w.editor } } };
@@ -281,4 +284,50 @@ test("approving again settles what was taken out, also without the merge check",
   await go(0); say("sam", "/tranche approve 1 2", 60); await go(61);
   git(c.repo, ["read-tree", c.head]); git(c.repo, ["update-index", "--force-remove", "b.py"]); w.head = git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-p", c.base, "-m", "x"]).trim();
   await go(120); assert.match(report(), /no longer in the PR/); say("sam", "/tranche approve 1", 180); await go(181); assert.doesNotMatch(report(), /no longer in the PR/);
+});
+
+test("a stranger's comment can't stop or slow Tranche down", async () => {
+  const { say, go, report } = world(); await go(0);
+  const trap = gzipSync(JSON.stringify({ pieces: [{ edits: [{ at: { valueOf: 1, toString: 1 } }] }] })).toString("base64");
+  say("stranger", `/tranche plan\n<!-- tranche:v1 ${trap} -->`, 50); say("stranger", "/tranche approve " + "0-9999 ".repeat(9000), 51); say("sam", "/tranche approve 1 2", 60);
+  const start = performance.now(); assert.equal(parseCommand("/tranche approve " + "1-9999 ".repeat(9000).trim())!.kind, "unknown"); assert.ok(performance.now() - start < 1000);
+  await go(61); assert.match(report(), /2 of 2 pieces approved/); assert.match(report(), /stranger's `\/tranche plan` wasn't counted: only people/);
+  say("sam", `/tranche plan\n<!-- tranche:v1 ${trap} -->`, 70); await go(71);
+});
+
+test("when GitHub can't say who somebody is, their request isn't dropped", async () => {
+  const { w, say, go, report } = world(); await go(0); say("sam", "/tranche changes 2: this deletes data", 60); w.flaky = true;
+  await assert.rejects(go(61), /502/); await go(62); assert.match(report(), /this deletes data/); assert.match(report(), /Needs changes/);
+});
+
+test("someone who loses write access no longer counts", async () => {
+  const { w, say, go, report } = world(); await go(0); say("sam", "/tranche approve 1", 60); say("ann", "/tranche approve 2", 61); await go(62); w.left = "ann"; await go(63);
+  assert.match(report(), /1 of 2 pieces approved/); assert.match(report(), /ann's earlier decision no longer counts, because only people with write access/);
+});
+
+test("breaking what's stored clears approvals out loud, in the same comment", async () => {
+  const { w, say, go, report } = world(); w.check = true; w.minLines = 300; await go(0); say("sam", "/tranche changes 1: no", 60); await go(61); assert.equal(w.statuses.at(-1).state, "failure");
+  const c = w.comments.find((x) => x.user === BOT); c.body = " " + c.body; w.editor = { login: "ann", __typename: "User" }; w.minLines = 100_000; await go(70);
+  assert.equal(w.comments.filter((x) => x.user === BOT).length, 1); assert.match(report(), /ann edited this comment.*cleared/); assert.notEqual(w.statuses.at(-1).state, "success");
+});
+
+test("capitals work, and a command with a typo gets an answer", () => {
+  assert.deepEqual(parseCommand("/Tranche Approve 1 1 2"), { kind: "approve", numbers: [1, 2] }); assert.equal(parseCommand("/TRANCHE")?.kind, "run");
+  for (const x of ["/tranche: approve 1", "/tranche-approve 1"]) assert.equal(parseCommand(x)?.kind, "unknown", x);
+  assert.equal(parseCommand("/tranches"), undefined); assert.equal((parseCommand("/tranche x\r\r# 2 of 2") as any).said, "/tranche x");
+});
+
+test("a plan with many pieces can be shared, and titles show no stray backslashes", async () => {
+  const c = change({ k: "" }, Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}.txt`, "a\n"])));
+  assert.equal(parseCommand(planComment(snapshot(c, c.units.map((u) => ({ title: u.path, purpose: "", risk: "low", reason: "", units: [u.id] })))))!.kind, "plan");
+  const { w, say, go, report } = world(); w.comments.length = 0; say("dev", planComment(snapshot(w.c, [{ title: "user_id_x.py", purpose: "", risk: "low", reason: "", units: ["u1", "u2"] }])), -1);
+  await go(0); assert.match(report(), /<b>1\. user_id_x\.py<\/b>/); assert.match(report(), /\| user\\_id\\_x\.py \|/);
+});
+
+test("a short GitHub outage is waited out, and nothing is posted twice", async () => {
+  const answers = (...codes: number[]) => { let n = 0; const waits: number[] = []; return { waits, calls: () => n, api: github({ GITHUB_API_URL: "https://x", GH_TOKEN: "t" }, async () => new Response("{}", { status: codes[n++] }), async (ms) => void waits.push(ms)) }; };
+  const a = answers(502, 503, 200); await a.api("GET", "/a"); assert.deepEqual(a.waits, [1000, 3000]);
+  const b = answers(502, 200); await assert.rejects(b.api("POST", "/repos/o/r/issues/1/comments", {}), /said 502/); assert.equal(b.calls(), 1);
+  const d = answers(404, 200); await assert.rejects(d.api("GET", "/a"), /said 404/); assert.equal(d.calls(), 1);
+  const e = answers(500, 500, 500, 500, 200); await assert.rejects(e.api("GET", "/a"), /said 500/); assert.equal(e.calls(), 4);
 });

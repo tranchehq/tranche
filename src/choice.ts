@@ -13,7 +13,7 @@ export type Choice = { ai: Ai; model?: string; host?: string; lock?: string; abo
 export const RULE = process.platform === "win32" ? "C:\\ProgramData\\tranche\\policy.json" : "/etc/tranche/policy.json";
 
 export function ollamaUrl(host = ""): URL {
-  const u = new URL(/^https?:\/\//.test(host) ? host : `http://${host || "127.0.0.1"}`);
+  const u = new URL(/^https?:\/\//.test(host) ? host : `http://${host.startsWith(":") || !host ? "127.0.0.1" : ""}${host}`);
   if (!u.port && u.protocol === "http:" && !/:80\b/.test(host)) u.port = "11434";
   if (u.hostname === "0.0.0.0") u.hostname = "127.0.0.1";
   return u;
@@ -59,13 +59,13 @@ export const target = (c: Choice) => c.ai === "claude" ? "Anthropic, through Cla
 /** Notes a request before it's sent, without any code. If that fails, nothing is sent. */
 export function record(c: Choice, prompt: string, file = LOG, now = new Date()) {
   mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(file, JSON.stringify({ when: now.toISOString(), about: c.about, ai: c.ai, to: target(c), model: c.model, bytes: Buffer.byteLength(prompt), rule: c.lock }) + "\n", { mode: 0o600 });
+  appendFileSync(file, JSON.stringify({ when: now.toISOString(), about: c.about, ai: c.ai, to: target(c), model: c.model ?? (c.ai === "claude" ? CLAUDE_MODEL : c.ai === "copilot" ? "chosen by Copilot" : undefined), bytes: Buffer.byteLength(prompt), rule: c.lock }) + "\n", { mode: 0o600 });
 }
 
 /** What `tranche where` prints. */
 export function where(c: Choice, file = LOG): string {
   const mine = c.lock && [c.lock, dirname(c.lock)].some((f) => { try { accessSync(f, constants.W_OK); return true; } catch { return false; } });
-  const last = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").slice(-10).map((l) => { const r = JSON.parse(l); return `  ${r.when.slice(0, 16).replace("T", " ")}  ${r.about ?? ""}  ${r.bytes} bytes  to ${r.to}`; }) : [];
+  const last = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").slice(-10).map((l) => { let r; try { r = JSON.parse(l); } catch { return "  (a line that can't be read)"; } return `  ${r.when.slice(0, 16).replace("T", " ")}  ${r.about ?? ""}  ${r.bytes} bytes  to ${r.to}`; }) : [];
   return [
     `Code is sent to: ${target(c)}`, ...(c.ai === "none" ? [] : [`Model: ${c.model ?? (c.ai === "ollama" ? "not chosen yet" : c.ai === "claude" ? `${CLAUDE_MODEL}, unless you set TRANCHE_MODEL` : "whichever Copilot picks")}`]),
     c.lock ? `Locked by: ${c.lock}` : "Not locked: --ai, TRANCHE_AI and OLLAMA_HOST can change this.",
