@@ -29,7 +29,7 @@
     "type": "git",
     "url": "git+https://github.com/tranchehq/tranche.git"
   },
-  "homepage": "https://tranchehq.github.io",
+  "homepage": "https://tranchehq.dev",
   "bugs": "https://github.com/tranchehq/tranche/issues",
   "keywords": [
     "code-review",
