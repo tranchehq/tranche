@@ -77,7 +77,7 @@ type N = { t: string; f: string | null; s: string; c: N[] };
 type Def = { name: string; owner: string; member: boolean };
 /** `via` is what the name was reached through: "" for nothing, "?" when that can't be known. */
 type Use = { name: string; via: string; path: boolean; owners: string[] };
-export type Names = { error: boolean; pkg: string; defs: Def[]; uses: Use[]; locals: Set<string>; imports: { name: string; from: string }[]; files: string[] };
+export type Names = { error: boolean; pkg: string; defs: Def[]; uses: Use[]; locals: Set<string>; /** Names that are local in one function, but not where another one uses them. */ free: Set<string>; imports: { name: string; from: string }[]; files: string[] };
 
 function tree(lang: string, src: string): { root: N; error: boolean } {
   const p = parsers.get(lang);
@@ -99,12 +99,16 @@ const goName = (path: string) => { const s = path.split("/"), last = s.at(-1)!; 
 
 function read(lang: string, src: string): Names {
   const { names, rules } = LANGS[lang], isName = new Set(names), { root, error } = tree(lang, src);
-  const out: Names = { error, pkg: "", defs: [], uses: [], locals: new Set(), imports: [], files: [] }, seen = new Set<string>();
+  const out: Names = { error, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], files: [] }, seen = new Set<string>();
   const leaves = (n: N): N[] => (isName.has(n.t) ? [n] : n.c.flatMap(leaves));
   const pick = (n: N, f: string) => (f === "*" ? n.c : f === "0" ? n.c.slice(0, 1) : f === "1" ? n.c.slice(1).slice(-1) : n.c.filter((c) => c.f === f));
+  /** What one function names and has of its own. Outside of functions, nothing is hidden. */
+  let spot = { own: new Set<string>(), used: new Set<string>() };
+  const local = (name: string) => { out.locals.add(name); spot.own.add(name); };
   const marks = new Map<N, (n: N) => void>();
   const mark = (n: N, act: (n: N) => void) => { if (!marks.has(n)) marks.set(n, act); };
   const use = (name: string, via: string, path: boolean, owners: string[]) => {
+    if (!via) spot.used.add(name);
     const key = [name, via, path, ...(via ? [] : owners)].join("\0");
     if (!seen.has(key)) { seen.add(key); out.uses.push({ name, via, path, owners }); }
   };
@@ -149,7 +153,7 @@ function read(lang: string, src: string): Names {
       if (/^(declaration|function_definition|field_declaration|type_definition|parameter_declaration|optional_parameter_declaration|for_range_loop)$/.test(n.t)) for (let d of pick(n, "declarator")) {
         for (let inner: N | undefined = d; inner; inner = pick(d, "declarator")[0] ?? (/^(reference|parenthesized|attributed)/.test(d.t) ? d.c.at(-1) : undefined)) d = inner;
         // `void A::m() {}` needs A to declare m, so it counts as a use of it.
-        if (isName.has(d.t)) mark(d, (l) => { if (/parameter|range/.test(n.t) || (fn && n.t !== "function_definition")) out.locals.add(l.s); else def(l.s, owners.at(-1) ?? "", n.t === "field_declaration" || owners.length > 0); });
+        if (isName.has(d.t)) mark(d, (l) => { if (/parameter|range/.test(n.t) || (fn && n.t !== "function_definition")) local(l.s); else def(l.s, owners.at(-1) ?? "", n.t === "field_declaration" || owners.length > 0); });
       }
     } else if (lang === "rb") {
       const called = n.t === "call" && !pick(n, "receiver").length ? pick(n, "method")[0]?.s : "";
@@ -186,20 +190,23 @@ function read(lang: string, src: string): Names {
         if (act === "Q") return use(x.s, "?", false, owners);
         // In patterns, a capitalised Rust or Ruby name is a constant or type, not a new variable.
         if (act === "L" && (lang === "rust" || lang === "rb") && /^[A-Z]/.test(x.s)) return use(x.s, "", false, owners);
-        if (act === "L" || act === "B" || (act === "D" && fn && n.t !== "enumerator")) { if (x.t !== "type_identifier" || act !== "L") out.locals.add(x.s); else use(x.s, "", false, owners); return; }
+        if (act === "L" || act === "B" || (act === "D" && fn && n.t !== "enumerator")) { if (x.t !== "type_identifier" || act !== "L") { local(x.s); /* `config := config()` */ if (act !== "B" && leaves(n).some((y) => y !== x && y.s === x.s && !marks.has(y))) out.free.add(x.s); } else use(x.s, "", false, owners); return; }
         def(x.s, owners.at(-1) ?? "", act === "M" || (act === "D" && owners.length > 0 && n.t !== "enumerator"));
         if (n.t === "enumerator") def(x.s, "", false);
       });
     }
+    const before = spot; if (inFn && !fn) spot = { own: new Set(), used: new Set() };
     for (const c of n.c) walk(c, inOwners, inFn);
+    if (spot !== before) { for (const x of spot.used) if (!spot.own.has(x)) out.free.add(x); spot = before; }
   };
   walk(root, [], false);
+  for (const x of spot.used) out.free.add(x);
   return out;
 }
 
 /** Code nested too deeply to walk counts as unreadable, so it can't stop a whole review. */
 function readSafely(lang: string, src: string): Names {
-  try { return read(lang, src); } catch (e) { if (!(e instanceof RangeError)) throw e; return { error: true, pkg: "", defs: [], uses: [], locals: new Set(), imports: [], files: [] }; }
+  try { return read(lang, src); } catch (e) { if (!(e instanceof RangeError)) throw e; return { error: true, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], files: [] }; }
 }
 const cache = new Map<string, Names>();
 export function namesFor(contents: Map<string, string | null>): Map<string, Names> {
@@ -243,11 +250,13 @@ const index = (contents: Map<string, string | null>): Index => {
   return { files, by };
 };
 
+/** Whether a name only means something inside the functions that use it. */
+const hidden = (n: Names, name: string) => n.locals.has(name) && !n.free.has(name);
 /** The definitions in `at` that this use could mean, or undefined when the use can't be followed. */
 function targets(at: Index, path: string, n: Names, u: Use, owners: Set<string>): Found[] | undefined {
-  const lang = langOf(path)!, all = at.by.get(lang + "\0" + u.name) ?? [], here = scope(lang, path, n);
+  const lang = langOf(path)!, all = [...(at.by.get(lang + "\0" + u.name) ?? []), /* [Paid] is short for [PaidAttribute]. */ ...(lang === "cs" ? at.by.get(`cs\0${u.name}Attribute`) ?? [] : [])], here = scope(lang, path, n);
   if (!u.via) {
-    if (n.locals.has(u.name) || n.imports.some((i) => i.name === u.name)) return undefined;
+    if (hidden(n, u.name) || n.imports.some((i) => i.name === u.name)) return undefined;
     return all.filter((f) => scope(lang, f.path, f.names) === here && !f.def.member || (f.def.member && !["go", "rust"].includes(lang) && u.owners.includes(f.def.owner)));
   }
   if (lang === "go" && !n.locals.has(u.via)) {
@@ -283,7 +292,7 @@ export function gapFinder(before: Map<string, string | null>, after: Map<string,
       const lang = langOf(p)!, was = ends.map((e) => e.files.get(p)).filter((x) => x !== undefined);
       if (n.error) out.add(`${p}: does not parse`);
       for (const u of n.uses) {
-        if (!u.via && !n.locals.has(u.name) && !n.imports.some((i) => i.name === u.name) && was.some((w) => w.imports.some((i) => i.name === u.name)) && !now.by.get(lang + "\0" + u.name)?.some((f) => scope(lang, f.path, f.names) === scope(lang, p, n)) && !elsewhere.has(id(p, n, u))) { out.add(`${p}: uses \`${u.name}\` without importing it`); continue; }
+        if (!u.via && !hidden(n, u.name) && !n.imports.some((i) => i.name === u.name) && was.some((w) => w.imports.some((i) => i.name === u.name)) && !now.by.get(lang + "\0" + u.name)?.some((f) => scope(lang, f.path, f.names) === scope(lang, p, n)) && !elsewhere.has(id(p, n, u))) { out.add(`${p}: uses \`${u.name}\` without importing it`); continue; }
         if (targets(now, p, n, u, owners)?.length !== 0 || elsewhere.has(id(p, n, u))) continue;
         const from = ends.flatMap((e) => targets(e, p, n, u, owners) ?? []);
         // Where the parser lost its place, a definition may be there without being seen.
@@ -320,6 +329,7 @@ export function reliesOn(path: string, others: string[], contents: Map<string, s
   for (const u of n.uses) if (!u.via || u.via !== "?") for (const f of targets(all, path, n, u, owners) ?? []) if (!f.def.member || owners.has(lang + "\0" + u.via)) hit.add(f.path);
   for (const i of n.imports) for (const f of all.by.get(lang + "\0" + (i.from.split(/::|\./).at(-1) === i.name || lang === "java" ? i.name : i.from.split(/::|\./).at(-1)!)) ?? []) if (!f.def.member) hit.add(f.path);
   for (const f of n.files) for (const o of pool) if (o.replace(/\.(rb|rs)$/, "").endsWith(f.replace(/^(\.\.?\/)+/, "").replace(/\.rb$/, ""))) hit.add(o);
+  if (lang === "rb") for (const [, f] of contents.get(path)!.matchAll(/^[ \t]*require[ \t(]+["']([^"']+)["']/gm)) for (const o of pool) if (`/${o}`.endsWith(`/${f.replace(/\.rb$/, "")}.rb`)) hit.add(o);
   hit.delete(path);
   return pool.filter((o) => hit.has(o));
 }

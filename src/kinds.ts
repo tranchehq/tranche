@@ -33,8 +33,8 @@ export function generatedFiles(c: Change): Map<string, Generated> {
   return out;
 }
 
-// Indentation changes what these mean, so a re-indented block is an edit.
-const INDENTED = /\.(pyi?|ya?ml)$/;
+// Indentation means nothing in these, so a block that moved into another one still counts as the same. Everywhere else it might.
+const BRACES = /\.([mc]?[jt]sx?|go|rs|java|kts?|[ch]|cc|cpp|cxx|hh|hpp|cs|php|rb|swift|dart|css|scss|less|json)$/;
 const real = (s: string) => /\w/.test(s);
 // Whole lines only: a plain named import with nothing after it. Side-effect imports don't match.
 const IMPORT = /^(import\s+(type\s+)?([\w$]+|([\w$]+\s*,\s*)?\{[\w$\s,]*\}|\*\s+as\s+[\w$]+)\s+from\s+(["'])[^"']+\5;?|export\s+(type\s+)?(\*|\{[\w$\s,]*\})\s+from\s+(["'])[^"']+\8;?|from\s+[\w.]+\s+import\s+\w+(\s+as\s+\w+)?(\s*,\s*\w+(\s+as\s+\w+)?)*|(pub\s+)?use\s+[\w:{}\s,]+;|#include\s*(<[^<>]+>|"[^"]+"))$/;
@@ -96,11 +96,19 @@ function strayImports(imports: Imports, blocks: Block[], paths: string[]): numbe
 
 export type Moved = { lines: number; rest: number };
 
-/** Added lines that are an exact copy of a block removed from another file in the same piece. Blocks need 4+ real lines. */
-export function movedLines(units: Unit[]): Moved {
+/**
+ * Added lines that are an exact copy of a block removed from another file in the same piece. Blocks need 4+ real lines, next to each
+ * other in both files. Two blocks that swapped places aren't both counted, since the order can change what the code does.
+ */
+export function movedLines(given: Unit[]): Moved {
+  const units = [...given].sort((a, b) => +a.id.slice(1) - +b.id.slice(1));
   const raw = (sign: string) => units.map((u) => u.text.split("\n").filter((l) => l.startsWith(sign)).map((l) => l.slice(1)));
-  const side = (all: string[][]) => all.map((ls, i) => ls.map((l) => (INDENTED.test(units[i].path) ? l.trimEnd() : l.trim())));
-  const whole = raw("+"), gone = side(raw("-")), added = side(whole), took = added.map((a) => a.map(() => false)), blocks: Block[] = [], moving = new Set<number>(), used = gone.map((g) => g.map(() => false)), at = new Map<string, [number, number][]>();
+  /** Which separate edit of the file each line is in. Only the line between two edits starts with a dot. */
+  const part = (sign: string) => units.map((u) => { let n = 0; return u.text.split("\n").flatMap((l) => { if (l === "...") n++; return l.startsWith(sign) ? [n] : []; }); });
+  const outOf = part("-"), into = part("+"), last = new Map<string, [number, number]>(), between = (i: number, to: number) => units[i].oldPath + "\0" + units[i].path + "\0" + units[to].path;
+  // Bytes that aren't valid text all look the same here, so lines with one never match.
+  const side = (all: string[][], odd: string) => all.map((ls, i) => ls.map((l) => (l.includes("\uFFFD") ? odd + l : BRACES.test(units[i].path) ? l.trim() : l.trimEnd())));
+  const whole = raw("+"), gone = side(raw("-"), "-"), added = side(whole, "+"), took = added.map((a) => a.map(() => false)), blocks: Block[] = [], moving = new Set<number>(), used = gone.map((g) => g.map(() => false)), at = new Map<string, [number, number][]>();
   gone.forEach((g, i) => g.forEach((l, j) => { if (l) at.set(l, [...(at.get(l) ?? []), [i, j]]); }));
   let moved = 0, rest = 0;
   for (const [to, a] of added.entries()) {
@@ -108,15 +116,17 @@ export function movedLines(units: Unit[]): Moved {
       let best = 0, where: [number, number] = [0, 0];
       for (const [i, j] of at.get(a[k]) ?? []) {
         if (units[i].path === units[to].path) continue; // reordering within a file can change behaviour
+        const before = last.get(between(i, to));
+        if (before && (i < before[0] || (i === before[0] && j < before[1]))) continue;
         let n = 0;
-        while (k + n < a.length && j + n < gone[i].length && !used[i][j + n] && a[k + n] === gone[i][j + n]) n++;
+        while (k + n < a.length && j + n < gone[i].length && outOf[i][j + n] === outOf[i][j] && into[to][k + n] === into[to][k] && !used[i][j + n] && a[k + n] === gone[i][j + n]) n++;
         if (n > best) { best = n; where = [i, j]; }
       }
       if (a.slice(k, k + best).filter(real).length >= 4) {
         for (let n = 0; n < best; n++) used[where[0]][where[1] + n] = took[to][k + n] = true;
         const defines = whole[to].slice(k, k + best).flatMap((l) => l.match(DEF)?.slice(1).find(Boolean) ?? []);
         blocks.push({ from: units[where[0]].path, to: units[to].path, defines: new Set(defines), uses: new Set(a.slice(k, k + best).join("\n").match(/[\w$]+/g)) });
-        moving.add(where[0]).add(to);
+        last.set(between(where[0], to), where); moving.add(where[0]).add(to);
         moved += best; k += best;
       } else k++;
     }

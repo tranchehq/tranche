@@ -11,7 +11,7 @@ import { ADDED, advicePrompt, askFor, makePlan, readAgain, readPrompts, settle, 
 import { advised, describe, edits, followNames, landed, outdated, regroup, rehome, statuses, unadvised, unread, UNRATED, version, type Review } from "./review.ts";
 import { isTest, judge, owners, type Config, type Level } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
-import { before as was, readChange } from "./units.ts";
+import { before as was, modeMove, readChange } from "./units.ts";
 import { tool } from "./tools.ts";
 
 export type Source = { repo: string; base: string; head: string; title: string; label: string; /** What is compared, when there's no PR link. */ from?: string; /** Branches from earlier versions, which this one replaces. */ replaces?: RegExp };
@@ -160,7 +160,7 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
     ...rows.flatMap((r, i) => [
       `## ${i + 1}. ${r.title}`, "", `${BADGE[r.level]} · ${lead(r)}${r.tests.add + r.tests.del ? `, ${r.tests.add + r.tests.del >= r.toReview ? "all" : r.tests.add + r.tests.del} in tests` : ""}${r.moved ? `, ${r.moved} moved unchanged` : ""}${r.generated ? `, ${r.generated} generated` : ""} · ${r.paths.length} file${r.paths.length > 1 ? "s" : ""}${r.owners.length ? ` · ${r.owners.join(", ")}` : ""}${r.check ? ` · check ${r.check}` : ""}`, "",
       ...(r.review && r.review.state !== "changed" ? describe(r.review) : []), ...(r.purpose.trim() ? [r.purpose, ""] : []),
-      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...bugList(r), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => `- ${codeName(p)}`), "", `See the code: \`${show} ${i + 1}\``, "",
+      ...(r.why ? [`**What to check:** ${r.why}`, ""] : []), ...(r.oldAdvice ? [`_Written before the last changes, so check whether it still applies:_ ${r.oldAdvice}`, ""] : []), ...bugList(r), ...(r.review?.state === "changed" ? describe(r.review) : []), ...r.paths.map((p) => { const f = c.files.find((x) => x.path === p), mode = f && modeMove(f); return `- ${codeName(p)}${mode ? ` (${mode})` : ""}`; }), "", `See the code: \`${show} ${i + 1}\``, "",
     ]),
     "## Checks", "",
     `- ✅ All ${c.units.length} edits are used exactly once, and the last step is byte-for-byte the original PR (tree \`${headTree.slice(0, 12)}\`).`,

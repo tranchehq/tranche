@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import ts from "typescript";
 import { codeOnly } from "./comments.ts";
-import { utf8, withInput } from "./git.ts";
+import { codeName, utf8, withInput } from "./git.ts";
 import type { Use } from "./links.ts";
 import { labelOf, langOf, namesFor } from "./langs.ts";
 import { python } from "./tools.ts";
@@ -122,10 +122,14 @@ export function sameProgram(path: string, a: string | null, b: string | null): b
 
 /** Says exactly how much was checked, so an unsupported language never gets a green tick. */
 export function basicCheckLines(paths: string[], contents: Map<string, string | null> = new Map()): string[] {
-  const own = paths.filter((p) => JS.test(p) || p.endsWith(".py")).length, read = paths.filter(langOf), rest = paths.length - own - read.length;
+  const mine = paths.filter((p) => (JS.test(p) || p.endsWith(".py")) && contents.get(p) !== null), own = mine.length, read = paths.filter(langOf), rest = paths.filter((p) => !JS.test(p) && !p.endsWith(".py") && !langOf(p)).length;
+  // What is still wrong at the end isn't blamed on a step, but it isn't fine either.
+  const wrong = [...problems(contents)], broken = new Set(wrong.flatMap((w) => (w.endsWith(": does not parse") ? [w.slice(0, -16)] : []))), lost = wrong.filter((w) => /: imports /.test(w)), good = own - broken.size, few = (xs: string[]) => xs.slice(0, 5).join(", ") + (xs.length > 5 ? ` and ${xs.length - 5} more` : "");
   const names = namesFor(contents), odd = read.filter((p) => names.get(p)?.error).length, files = (n: number) => `${n} ${[...new Set(read.map((p) => labelOf(langOf(p)!)))].join(", ")} file${n > 1 ? "s" : ""}`;
   return [
-    ...(own ? [`- ✅ After every step, the ${own} Python/JavaScript/TypeScript file${own > 1 ? "s" : ""} in this PR parse, define the names they use, and only import names that exist.`] : []),
+    ...(good ? [`- ✅ After every step, the ${good} Python/JavaScript/TypeScript file${good > 1 ? "s" : ""} in this PR can be read, and nothing in ${good > 1 ? "them" : "it"} uses a name or import that only a later step adds.`] : []),
+    ...(broken.size ? [`- ⚠️ ${broken.size} file${broken.size > 1 ? "s" : ""} couldn't be read as code, even with the whole PR applied: ${few([...broken].map(codeName))}`] : []),
+    ...(lost.length ? [`- ⚠️ Even with the whole PR applied: ${few(lost.map((l) => codeName(l.replace(/ yet$/, ""))))}`] : []),
     ...(read.length ? [`- ✅ After every step, nothing was found in the ${files(read.length)} that uses a part of this PR before it's added or after it's removed. This reads names, not types, so it's not a full build.`] : []),
     ...(odd ? [`- ⚪ ${odd} of those file${odd > 1 ? "s" : ""} couldn't be read completely, so problems there could be missed.`] : []),
     ...(rest ? [`- ⚪ ${rest} file${rest > 1 ? "s were" : " was"} not checked for working after each step (no support for that file type yet).`] : []),

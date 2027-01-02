@@ -8,7 +8,7 @@ const filled = (v: string, vars: Map<string, string>, depth = 0): string => (dep
 /** `"a>b@^1"` in a list of overrides is about b. */
 const overridden = (o: unknown): Pair[] => Object.entries(o ?? {}).map(([k, v]) => [k.match(/((?:@[^/>@]+\/)?[^/>@]+)(?:@[^>]*)?$/)?.[1] ?? k, JSON.stringify(v)]);
 const inQuotes = (t: string) => [...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*(\(?\s*[=<>~!][^"']*)["']/g), ...pairs(t, /["']([\w.-]+)(?:\[[^\]"']*\])?\s*@\s*([^"'\s]+:\/\/[^"']*)["']/g)];
-const byLine = (t: string) => [...pairs(t, /^\s*([\w.-]+)(?:\[.*?\])?\s*([=<>~!][^#;\n\\]*)/gm), ...pairs(t, /^\s*([\w.-]+)(?:\[.*?\])?\s*@\s*(\S+)/gm)];
+const byLine = (t: string) => [...pairs(t, /^[ \t]*([\w.-]+)(?:\[.*?\])?\s*([=<>~!][^#;\n\\]*)/gm), ...pairs(t, /^[ \t]*([\w.-]+)(?:\[.*?\])?\s*@\s*(\S+)/gm)];
 const inTables = (t: string) => pairs(t, /^\[(?:.*\.)?(?:dev-|build-)?dependencies\.["']?([\w-]+)["']?\]\s*\n((?:(?!\[).*\n?)*)/gm);
 /** Packages of the project itself are in there too. Their version says nothing that their code doesn't. */
 const locked = (t: string) => pairs(t.replace(/^\[\[package\]\]\n(?:(?!\[\[).*\n?)*/gm, (p) => (/^source = \{ (editable|virtual|directory) = /m.test(p) ? "" : p)), /^name = "([^"]+)"\n(version = "[^"]+"(?:\nsource = [^\n]*(?:git|url)[^\n]*)?)/gm);
@@ -21,22 +21,22 @@ const LISTS: [RegExp, Kind, (text: string) => Pair[]][] = [
     const j = JSON.parse(t), ver = (v: any) => [[v.version, ...(/^(git|https?:.*(github|gitlab|bitbucket|codeload))/.test(v.resolved ?? "") ? [v.resolved] : [])].join(" "), v.integrity ?? "", v.resolved ?? ""].join("\0");
     return j.packages ? Object.entries<any>(j.packages).flatMap(([k, v]): Pair[] => { const n = k.split("node_modules/"); return n.length === 2 ? [[n[1], ver(v)]] : []; }) : Object.entries<any>(j.dependencies ?? {}).map(([n, v]) => [n, ver(v)]);
   }],
-  [/^pnpm-lock\.yaml$/, "js", (t) => pairs(t, /^ +'?([^'\s:]+)'?:\n +specifier: .*\n +version: '?([^('\s]+)/gm)],
+  [/^pnpm-lock\.yaml$/, "js", (t) => /^lockfileVersion: '?5/m.test(t) ? pairs(t, /^ {2,6}'?((?:@[^\s:'/]+\/)?[^\s:'/]+)'?: (\d[^\s(_]*)$/gm) : pairs(t, /^ +'?([^'\s:]+)'?:\n +specifier: .*\n +version: '?([^('\s]+)/gm)],
   [/^pnpm-workspace\.yaml$/, "js", (t) => pairs(t, /^ +["']?([^"'\s:]+)["']?: +["']?([~^<>=]*\d[^"'\s]*)/gm)],
   [/^yarn\.lock$/, "js", (t) => [...t.matchAll(/^(\S.*):\n +version:? "?([^"\n]+)"?(?:\n +(?:resolved|resolution):? "?([^"\n]*(?:git|codeload)[^"\n]*))?/gm)].flatMap((m) => [...m[1].matchAll(/(?:^|[\s,"])(@?[^@",\s]+)@/g)].map((n): Pair => [n[1], m[2] + (m[3] ?? "")]))],
   [/^bun\.lock$/, "js", (t) => pairs(t, /^ +"([^"]+)": \["(?:@?[^@"]+)@([^"]+)"/gm)],
   [/^((requirements|constraints)[^/]*|requirements\/[^/]+)\.(txt|in)$/, "py", byLine],
-  [/^pyproject\.toml$/, "py", (t) => [...inQuotes(t), ...pairs(t, /^([\w.-]+)\s*=\s*(["'{].*)$/gm), ...inTables(t)]],
+  [/^pyproject\.toml$/, "py", (t) => [...inQuotes(t), ...pairs(t, /^"?([\w.-]+)"?\s*=\s*(["'{].*)$/gm), ...inTables(t)]],
   [/^(poetry|uv|pdm)\.lock$/, "py", (t) => [...locked(t), ...[...t.matchAll(/^\[\[package\]\]\n([\s\S]*?)(?=^\[\[|(?![\s\S]))/gm)].flatMap((m): Pair[] => { const n = m[1].match(/^name = "([^"]+)"/m)?.[1], r = m[1].match(/^(?:resolved_reference|revision) = "([^"]+)"/m)?.[1]; return n && r ? [[n, r]] : []; })]],
   [/^Pipfile$/, "py", (t) => pairs(t, /^"?([\w.-]+)"?\s*=\s*(["'{].*)$/gm)],
   [/^Pipfile\.lock$/, "py", (t) => { const j = JSON.parse(t); return ["default", "develop"].flatMap((k) => Object.entries<any>(j[k] ?? {}).map(([n, v]): Pair => [n, `${v.version ?? ""} ${v.ref ?? ""}`])); }],
   [/^setup\.py$/, "py", inQuotes],
   [/^setup\.cfg$/, "py", byLine],
-  [/^(environment|conda)[^/]*\.ya?ml$/, "py", (t) => pairs(t, /^\s*-\s*["']?(?:[\w-]+::)?([\w.-]+)(?:\[.*?\])?\s*([=<>~!@][^#"'\n]*)/gm)],
-  [/^go\.mod$/, "go", (t) => pairs(t, /^\s*(?:require\s+|replace\s+)?([\w.-]+\.[\w-]+\/[^\s]+|[\w.-]+\.[a-z]+)\s+((?:v\S+\s+)?=> .*|v\S+)/gm)],
+  [/^(environment|conda)[^/]*\.ya?ml$/, "py", (t) => pairs(t, /^[ \t]*-\s*["']?(?:[\w-]+::)?([\w.-]+)(?:\[.*?\])?\s*([=<>~!@][^#"'\n]*)/gm)],
+  [/^go\.mod$/, "go", (t) => pairs(t, /^[ \t]*(?:require\s+|replace\s+)?([\w.-]+\.[\w-]+\/[^\s]+|[\w.-]+\.[a-z]+)\s+((?:v\S+\s+)?=> .*|v\S+)/gm)],
   [/^Cargo\.toml$/, "rs", (t) => [...pairs(t, /^([\w-]+)\s*=\s*(["{].*)$/gm), ...inTables(t)]],
   [/^Cargo\.lock$/, "rs", (t) => locked(t.replace(/^\[\[package\]\]\n(?:(?!\[\[).*\n?)*/gm, (p) => (/^source = /m.test(p) ? p : "")))],
-  [/^(Gemfile|[^/]+\.gemspec)$/, "rb", (t) => pairs(t, /^\s*(?:gem|\w+\.add_(?:runtime_|development_)?dependency)[\s(]+["']([^"']+)["']\s*,?(.*)$/gm)],
+  [/^(Gemfile|[^/]+\.gemspec)$/, "rb", (t) => pairs(t, /^[ \t]*(?:gem|\w+\.add_(?:runtime_|development_)?dependency)[\s(]+["']([^"']+)["']\s*,?(.*)$/gm)],
   [/^Gemfile\.lock$/, "rb", (t) => [...pairs(t, /^ {4}([^\s(]+) \(([^)]+)\)/gm), ...[...t.matchAll(/^GIT\n(?: +.*\n)*? +revision: (\S+)\n((?: +.*\n)*)/gm)].flatMap((m) => pairs(m[2], /^ {4}([^\s(]+)/gm).map(([n]): Pair => [n, m[1]]))]],
   [/^pom\.xml$/, "java", (t) => {
     const s = t.replace(/<!--[\s\S]*?-->/g, ""), vars = new Map([...s.matchAll(/<([\w.-]+)>([^<>]*)<\/\1>/g)].map((m) => [m[1], m[2].trim()])), tag = (x: string, k: string) => x.match(new RegExp(`<${k}>\\s*([^<]*?)\\s*</${k}>`))?.[1] ?? "";
@@ -113,10 +113,10 @@ const USES: Record<Kind, [RegExp, (name: string, src: string) => boolean]> = {
   js: [/\.([mc]?[jt]sx?|vue|svelte|astro)$/, (n, src) => {
     // `@types/a` describes `a`, and `@types/a__b` describes `@a/b`.
     const real = n.replace(/^@types\/(?:(.+)__(.+)|(.+))$/, (_, a, b, c) => (a ? `@${a}/${b}` : c));
-    return src.includes(real) && new RegExp(`(?:\\bfrom|\\bimport|\\brequire(?:\\.resolve)?|\\bimport\\.meta\\.resolve)\\s*\\(?\\s*["'\`]${esc(real)}["'\`/]`).test(src);
+    return src.includes(real) && new RegExp(`(?:\\bfrom|\\bimport|\\b(?:un|do)?mock|\\brequire(?:\\.resolve)?|\\bimport\\.meta\\.resolve)\\s*\\(?\\s*(?:/\\*[^*]*\\*/\\s*)?["'\`]${esc(real)}["'\`/]`).test(src);
   }],
   // A package and its module can be spelled a little differently, like `typing-extensions` and `typing_extensions`.
-  py: [/\.pyi?$/, (n, src) => new RegExp(`^\\s*(?:from|import)\\s+(?:[\\w.]+(?:\\s+as\\s+\\w+)?\\s*,\\s*)*${esc(python(n)).replace(/\\?[-_.]/g, "[-_.]")}(?![\\w-])`, "im").test(src)],
+  py: [/\.pyi?$/, (n, src) => { const [, a, b] = python(n).match(/^([\w-]+)-(\w+)$/) ?? []; return !!a && new RegExp(`^[ \\t]*from\\s+${a.replaceAll("-", "\\.")}\\s+import\\s[^\\n]*\\b${b}\\b`, "im").test(src) || new RegExp(`^[ \\t]*(?:from|import)\\s+(?:[\\w.]+(?:\\s+as\\s+\\w+)?\\s*,\\s*)*${esc(python(n)).replace(/\\?[-_.]/g, "[-_.]")}(?![\\w-])`, "im").test(src); }],
   go: [/\.go$/, (n, src) => new RegExp(`"${esc(n)}["/]`).test(src)],
   rs: [/\.rs$/, (n, src) => new RegExp(`(?<![\\w:])${esc(n.replaceAll("-", "_"))}(?:::|\\s*;|\\s+as\\b)`).test(src)],
   // Rails loads every gem by itself, so a file may only show a gem's main class.
@@ -124,9 +124,9 @@ const USES: Record<Kind, [RegExp, (name: string, src: string) => boolean]> = {
   // A package's address and the names in it only look alike, so this goes by their shared beginning, or a word that stands out.
   java: [/\.(java|kts?|scala|groovy)$/, (n, src) => {
     const [group, name = ""] = n.split(":"), g = group.split("."), lead = g.slice(0, /^(org\.apache|org\.springframework|com\.google|com\.github|io\.github|com\.amazonaws)$/.test(g.slice(0, 2).join(".")) ? 3 : 2).join("."), words = [...g, ...name.split(/[-.]/)].filter((w) => w.length > 3 && !PLAIN.has(w));
-    return [...src.matchAll(/^\s*import\s+(?:static\s+)?([\w.]+)/gm)].some(([, i]) => (!!JAVA[n] && i.startsWith(JAVA[n] + ".")) || (g.length > 1 && (i + ".").startsWith(lead + ".")) || i.split(".").slice(0, -1).some((s) => words.some((w) => s === w || (s.length > 4 && w.endsWith(s)))));
+    return [...src.matchAll(/^[ \t]*import\s+(?:static\s+)?([\w.]+)/gm)].some(([, i]) => (!!JAVA[n] && i.startsWith(JAVA[n] + ".")) || (g.length > 1 && (i + ".").startsWith(lead + ".")) || i.split(".").slice(0, -1).some((s) => words.some((w) => s === w || (s.length > 4 && w.endsWith(s)))));
   }],
-  cs: [/\.(cs|fs|vb)$/, (n, src) => [...src.matchAll(/^\s*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)/gm)].some(([, u]) => (u + ".").startsWith(n + ".") || (n + ".").startsWith(u + "."))],
+  cs: [/\.(cs|fs|vb)$/, (n, src) => [...src.matchAll(/^[ \t]*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)/gm)].some(([, u]) => (u + ".").startsWith(n + ".") || (n + ".").startsWith(u + "."))],
   php: [/\.php$/, (n, src) => {
     const [vendor, name = ""] = n.split("/").map(joined);
     return [...src.matchAll(/(?<![\w\\])\\?([A-Z]\w*)((?:\\\w+)+)/g)].some((m) => { const parts = m[2].split("\\").filter(Boolean).map((x) => x.toLowerCase()), first = m[1].toLowerCase(); return first === name || (first === vendor && (parts.includes(name) || !parts.some((p) => p === "component" || p === "bundle"))); });

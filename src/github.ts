@@ -42,6 +42,8 @@ ${o.mergeCheck ? `- It adds a check named **Tranche**. The check only blocks mer
 [How it works for teams](${GUIDE})
 `;
 
+/** A branch name in an address. It can hold a # or a %, and its slashes stay. */
+const inUrl = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
 const answer = (e: unknown) => String((e as { stderr?: unknown }).stderr || (e as Error).message);
 const failed = (doing: string, e: unknown) => new Error(`couldn't ${doing}: ${answer(e).trim().split("\n")[0].replace(/^gh: /, "")}`);
 const missing = (e: unknown) => /HTTP 404/.test(answer(e));
@@ -49,7 +51,7 @@ const missing = (e: unknown) => /HTTP 404/.test(answer(e));
 /** Opens a PR that adds Tranche's workflow. Everything that could stop it is checked before anything is made. */
 export function setUp(name: string, o: Options, api: Api): { url: string; isNew: boolean } {
   const asked = name.replace(/^https:\/\/github\.com\//i, "").replace(/(\.git)?\/?$/, "");
-  if (!/^[\w.-]+\/[\w.-]+$/.test(asked)) throw new Error("which repository? For example: tranche setup owner/repo");
+  if (!/^[\w.-]+\/[\w.-]+$/.test(asked) || asked.split("/").some((x) => /^\.+$/.test(x))) throw new Error("which repository? For example: tranche setup owner/repo");
   if (!Number.isSafeInteger(o.minLines) || o.minLines < 1) throw new Error("--min-lines has to be a whole number, like 300.");
   let repo: { full: string; branch: string; push: boolean; archived: boolean };
   try { repo = JSON.parse(api([`repos/${asked}`, "--jq", "{full: .full_name, branch: .default_branch, push: (.permissions.push // false), archived} | tojson"])); }
@@ -57,7 +59,7 @@ export function setUp(name: string, o: Options, api: Api): { url: string; isNew:
   const at = `repos/${repo.full}`, owner = repo.full.split("/")[0];
   if (repo.archived) throw new Error(`${repo.full} is archived, so nothing can be added to it.`);
   if (!repo.push) throw new Error(`you need write access to ${repo.full} to set this up. Someone who has it can run: tranche setup ${repo.full}`);
-  try { api([`${at}/contents/${FILE}?ref=${encodeURIComponent(repo.branch)}`, "--jq", ".sha"]); return { url: `https://github.com/${repo.full}/blob/${repo.branch}/${FILE}`, isNew: false }; }
+  try { api([`${at}/contents/${FILE}?ref=${encodeURIComponent(repo.branch)}`, "--jq", ".sha"]); return { url: `https://github.com/${repo.full}/blob/${inUrl(repo.branch)}/${FILE}`, isNew: false }; }
   catch (e) { if (!missing(e)) throw failed(`look at ${repo.full}`, e); }
   const link = (() => { try { return api([`${at}/pulls?state=open&head=${owner}:${BRANCH}`, "--jq", ".[0].html_url // empty"]); } catch (e) { throw failed("look for open PRs", e); } })();
   if (link) return { url: link, isNew: false };
@@ -65,7 +67,7 @@ export function setUp(name: string, o: Options, api: Api): { url: string; isNew:
   const scopes = (() => { try { return api(["user", "-i"]).match(/^x-oauth-scopes:(.*)$/im)?.[1].split(",").map((s) => s.trim()).filter(Boolean) ?? []; } catch { return []; } })();
   if (scopes.length && !scopes.includes("workflow")) throw new Error("GitHub needs your permission to add workflow files. Run this, then try again:\n  gh auth refresh -h github.com -s workflow");
   let from: string;
-  try { from = api([`${at}/git/ref/heads/${repo.branch}`, "--jq", ".object.sha"]); } catch (e) { throw /HTTP (404|409)/.test(answer(e)) ? new Error(`${repo.full} has no commits yet. Add one first, then try again.`) : failed(`read ${repo.branch}`, e); }
+  try { from = api([`${at}/git/ref/heads/${inUrl(repo.branch)}`, "--jq", ".object.sha"]); } catch (e) { throw /HTTP (404|409)/.test(answer(e)) ? new Error(`${repo.full} has no commits yet. Add one first, then try again.`) : failed(`read ${repo.branch}`, e); }
   const post = (path: string, data: object, jq: string, method = "POST") => api([`${at}/${path}`, "-X", method, "--input", "-", "--jq", jq], JSON.stringify(data));
   try { post("git/refs", { ref: `refs/heads/${BRANCH}`, sha: from }, ".ref"); }
   catch (e) { throw /already exists/i.test(answer(e)) ? new Error(`${repo.full} already has a branch called ${BRANCH}, with no open PR. If nobody needs it, delete it and try again.`) : failed("make a branch", e); }

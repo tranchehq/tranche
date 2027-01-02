@@ -81,12 +81,12 @@ Splitting, the byte-for-byte check and approvals work for any language. These ch
 | Go, Rust, Java, C#, C/C++, PHP, Ruby | ✅ Names this PR adds or removes | ✅ Types, functions and imports named in the file |
 | Anything else, such as Kotlin and Swift | ❌ | ❌ |
 
-If part of a file can't be read, often because of C or C++ macros, the report says so. For a full check in any language, pass your build command with `--check`.
+If part of a file can't be read, often because of C or C++ macros, the report says so. For a full check in any language, pass your build command with `--check`, including the step that installs what it needs.
 
 ## Review levels
 
 - **Cleared**: code proves that nothing but comments, formatting or docs changed. Works for Python, JavaScript, TypeScript, Rust and Go. Claude can't clear anything. This is rare in real PRs.
-- **Quick look**: only new tests, only generated files, only doc comments, or code moved without edits.
+- **Quick look**: only new tests, only generated files (but not lock files, since they decide which outside code runs), only doc comments, or code moved without edits.
 - **Normal review**
 - **Careful review**: a sensitive path, a workflow that can write, publish or use secrets, a changed workflow command, or a high risk according to Claude.
 
@@ -98,7 +98,7 @@ Lockfiles, snapshots and generated files aren't counted as lines to review. Move
 | --- | --- |
 | `main..my-branch` | Uses a local branch instead of a GitHub PR |
 | `--repo ../my-repo --base main --head my-branch` | The same, from another folder |
-| `--check "npm test"` | Runs a command on every piece. This runs the PR's code on your machine, so only use it on code you trust. If it fails, Tranche shows the end of its output and exits with an error. |
+| `--check "npm ci && npm test"` | Runs a command on every piece, each in a clean copy, so include the step that installs what it needs. This runs the PR's code on your machine, so only use it on code you trust. If it fails, Tranche shows the end of its output and exits with an error. |
 | `--note "why"` | With `tranche changes`: what needs to change |
 | `--fix` | With `tranche changes`: have Claude make the fix right away |
 | `--run` | With `tranche fix`: have Claude make the fix, instead of printing a message |

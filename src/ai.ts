@@ -47,14 +47,15 @@ const run = (cmd: string, args: string[], prompt: string) => new Promise<{ out: 
   const [bin, before] = tool(cmd), cwd = mkdtempSync(join(tmpdir(), "tranche-ai-")), end = () => { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open in the program on Windows */ } };
   const p = withInput(noMentions(prompt), (stdin) => spawn(bin, [...before, ...args], { cwd, timeout: 300_000, stdio: [stdin, "pipe", "pipe"] }));
   let out = "", err = "";
-  p.stdout!.on("data", (d) => (out += d)); p.stderr!.on("data", (d) => (err += d));
+  p.stdout!.setEncoding("utf8").on("data", (d) => (out += d)); p.stderr!.setEncoding("utf8").on("data", (d) => (err += d));
   p.on("error", (e) => { end(); fail(e); }); p.on("close", (_, killed) => { end(); if (killed) fail(new Error(`${cmd} was stopped because it took more than 5 minutes. Try again, or use a smaller PR.`)); else ok({ out, err }); });
 });
 
 async function claude({ model }: Choice, prompt: string, schema: Schema): Promise<unknown> {
   const { out, err } = await run("claude", ["-p", "--model", model || CLAUDE_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", JSON.stringify(schema)], prompt);
-  try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output) throw new Error(r.result); return mentions(r.structured_output); }
-  catch (e) { throw new Error(`Claude gave no usable answer: ${(e as Error).message} ${err.slice(0, 300)}`); }
+  let usable = true;
+  try { const r = JSON.parse(out); spent.usd += r.total_cost_usd ?? 0; if (!r.structured_output || !fits(r.structured_output, schema)) { usable = !!r.is_error; throw new Error(r.result || "it wasn't in the right format."); } return mentions(r.structured_output); }
+  catch (e) { throw new (usable ? Error : NoAnswer)(`Claude gave no usable answer: ${(e as Error).message} ${err.slice(0, 300)}`); }
 }
 
 async function copilot({ model }: Choice, prompt: string, schema: Schema): Promise<unknown> {

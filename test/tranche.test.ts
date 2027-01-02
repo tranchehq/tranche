@@ -128,6 +128,7 @@ test("generated files: lockfiles, snapshots, headers and .gitattributes", () => 
 test("CODEOWNERS: last match wins", () => {
   const f = "* @all\n/src/ @src\n/src/a/*.py @py # note\n*.md @docs\n";
   assert.deepEqual([owners(f, "x.js"), owners(f, "src/b/c.py"), owners(f, "src/a/c.py"), owners(f, "src/a/d.md")], [["@all"], ["@src"], ["@py"], ["@docs"]]);
+  const start = performance.now(); owners(`${"a*".repeat(20)}b @x`, "a".repeat(80)); assert.ok(performance.now() - start < 2000, "many stars don't take long");
 });
 
 test("unsupported languages never get a green tick", () => {

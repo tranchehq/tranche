@@ -7,18 +7,20 @@ export type Hub = {
   me: string;
   open(): Pr[];
   lines(number: number): number;
-  /** True when a plan is already on the PR, from anyone. */
+  /** True when a plan is already on the PR, from you or someone in the project. Tranche ignores the ones from strangers. */
   planned(number: number): boolean;
 };
 
 export function hub(repo: string): Hub {
   const gh = (path: string, jq: string, ...more: string[]) => execFileSync(tool("gh")[0], ["api", path, "--jq", jq, ...more], { maxBuffer: 1 << 27, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
   const rows = (s: string) => s.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const me = gh("user", ".login");
   return {
-    me: gh("user", ".login"),
+    me,
     open: () => rows(gh(`repos/${repo}/pulls?state=open&per_page=100`, ".[] | {number, draft, head: .head.sha, author: .user.login, reviewers: [.requested_reviewers[].login]} | tojson", "--paginate")),
     lines: (n) => Number(gh(`repos/${repo}/pulls/${n}`, ".additions + .deletions")),
-    planned: (n) => rows(gh(`repos/${repo}/issues/${n}/comments?per_page=100`, ".[] | {login: .user.login, body} | tojson", "--paginate")).some((c) => hasPlan(c.body, c.login === BOT)),
+    planned: (n) => rows(gh(`repos/${repo}/issues/${n}/comments?per_page=100`, ".[] | {login: .user.login, body, role: .author_association} | tojson", "--paginate"))
+      .some((c) => (c.login === BOT || c.login === me || ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.role)) && hasPlan(c.body, c.login === BOT)),
   };
 }
 

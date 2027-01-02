@@ -5,8 +5,8 @@ import * as nodeModule from "node:module";
 import { fileURLToPath } from "node:url";
 
 const [major, minor] = process.versions.node.split(".").map(Number);
-if (major < 22 || (major === 22 && minor < 18)) {
-  console.error(`tranche: needs Node 22.18 or newer, and this is ${process.version}. Get it at https://nodejs.org`);
+if (major < 22 || (major === 22 && minor < 18) || (major === 23 && minor < 5)) {
+  console.error(`tranche: needs Node 22.18 or newer (or 23.5, if you use 23), and this is ${process.version}. Get it at https://nodejs.org`);
   process.exit(1);
 }
 const { default: ts } = await import("typescript");

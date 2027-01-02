@@ -7,9 +7,9 @@ import { blobs } from "./files.ts";
 import { codeName, git, latin1, utf8 } from "./git.ts";
 
 /** Something a file loads. No `name` means all of it. `prefix` is a path that's only finished while the program runs. */
-export type Use = { mod: string; name: string | null; level?: number; prefix?: boolean; /** Only text that looks like a path, so not finding it means nothing. */ soft?: boolean; /** The name belongs to Python itself. */ std?: boolean };
+export type Use = { mod: string; name: string | null; level?: number; prefix?: boolean; /** Only text that looks like a path, so not finding it means nothing. */ soft?: boolean; /** The name belongs to Python itself. */ std?: boolean; /** `from x import *`, which really takes everything. */ star?: boolean };
 /** What a file loads, and what it hands on to whoever loads it. `as` is null when it hands on everything. */
-export type Links = { uses: Use[]; passes: (Use & { as: string | null })[]; /** Why some of what it loads can't be told. */ unsure?: string; /** The names a Python file has, when it makes up others as they're asked for. */ lazy?: string[] };
+export type Links = { uses: Use[]; passes: (Use & { as: string | null })[]; /** Why some of what it loads can't be told. */ unsure?: string; /** The names a Python file has, when it makes up others as they're asked for. */ lazy?: string[]; /** It uses `module.exports`, so a default import gets all of it. */ whole?: boolean };
 
 const JS = /\.[mc]?[jt]sx?$/, PAGE = /\.(vue|svelte|astro)$/, CODE = /\.([mc]?[jt]sx?|vue|svelte|astro)$/;
 const RUNTIME = "loads code by a name that's only known when it runs";
@@ -28,7 +28,7 @@ function jsLinks(path: string, src: string): Links {
     const start = text(arg) ?? (arg && ts.isTemplateExpression(arg) ? arg.head.text : "");
     return start.includes("/") ? [{ mod: start, name: null, prefix: true }] : undefined;
   };
-  const held = new Map<string, string[]>();
+  const held = new Map<string, string[]>(), holds = (name: string, xs: string[]) => { if (xs.length) held.set(name, [...(held.get(name) ?? []), ...xs]); };
   /** The names an object is made of, as in `{ get, put: save }`. */
   const inside = (e?: ts.Expression): string[] => {
     while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e))) e = e.expression;
@@ -39,17 +39,29 @@ function jsLinks(path: string, src: string): Links {
     if (!e) return [];
     if (ts.isIdentifier(e)) return [e.text];
     if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return from(e.expression);
+    if (ts.isArrayLiteralExpression(e)) return e.elements.flatMap((x) => from(ts.isSpreadElement(x) ? x.expression : x));
+    if (ts.isConditionalExpression(e)) return [...from(e.whenTrue), ...from(e.whenFalse)];
+    if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(e.operatorToken.kind)) return [...from(e.left), ...from(e.right)];
     if (ts.isCallExpression(e) || ts.isNewExpression(e)) return [...from(e.expression), ...(e.arguments ?? []).flatMap(from)];
     return ts.isObjectLiteralExpression(e) ? e.properties.flatMap((x) => (ts.isShorthandPropertyAssignment(x) ? [x.name.text] : ts.isSpreadAssignment(x) ? from(x.expression) : ts.isPropertyAssignment(x) ? from(x.initializer) : [])) : [];
   };
   const walk = (n: ts.Node, shown: string | null | undefined): void => {
     if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isImportEqualsDeclaration(n)) return top(n);
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) { const o = inside(n.initializer); if (o.length) held.set(n.name.text, o); }
-    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); if (ts.isIdentifier(d.name)) for (const x of new Set([...inside(d.initializer), ...from(d.initializer)])) sent.push([d.name.text, x]); else for (const e of d.name.elements) if (ts.isBindingElement(e)) for (const x of from(d.initializer)) sent.push([ts.isIdentifier(e.name) ? e.name.text : "", x]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) holds(n.name.text, [...inside(n.initializer), ...from(n.initializer)]);
+    if (ts.isVariableStatement(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return n.declarationList.declarations.forEach((d) => { if (ts.isIdentifier(d.name) && d.initializer && ts.isIdentifier(d.initializer)) sent.push([d.name.text, d.initializer.text]); if (ts.isIdentifier(d.name)) for (const x of new Set([d.name.text, ...inside(d.initializer), ...from(d.initializer)])) sent.push([d.name.text, x]); else for (const e of d.name.elements) if (ts.isBindingElement(e)) for (const x of from(d.initializer)) sent.push([ts.isIdentifier(e.name) ? e.name.text : "", x]); walk(d, ts.isIdentifier(d.name) ? d.name.text : null); });
     if (ts.isExportAssignment(n)) { for (const x of new Set([...inside(n.expression), ...from(n.expression)])) sent.push([n.isExportEquals ? "" : "default", x]); if (ts.isIdentifier(n.expression)) sent.push([n.isExportEquals ? "" : "default", n.expression.text]); shown = n.isExportEquals ? null : "default"; }
-    if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer) && ts.isIdentifier(n.initializer.expression) && n.initializer.expression.text === "require") {
-      const mod = text(n.initializer.arguments[0]);
-      if (mod !== undefined) for (const b of ts.isIdentifier(n.name) ? [{ name: n.name, was: null }] : n.name.elements.flatMap((e) => (ts.isBindingElement(e) && ts.isIdentifier(e.name) ? [{ name: e.name, was: e.propertyName && ts.isIdentifier(e.propertyName) ? e.propertyName.text : e.name.text }] : []))) local.set(b.name.text, { mod, name: b.was });
+    if (ts.isTypeAliasDeclaration(n) && ts.isTypeReferenceNode(n.type) && ts.isIdentifier(n.type.typeName)) { holds(n.name.text, [n.type.typeName.text]); if (n.modifiers?.length) sent.push([n.name.text, n.name.text]); }
+    if (ts.isClassDeclaration(n) && n.name && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+      for (const m of n.members) if (ts.isPropertyDeclaration(m) && m.modifiers?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword)) holds(n.name.text, from(m.initializer));
+      sent.push([n.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword) ? "default" : n.name.text, n.name.text]);
+    }
+    // `Table.Row = Row`
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && ts.isIdentifier(n.left.expression) && !/^(module|exports)$/.test(n.left.expression.text)) holds(n.left.expression.text, from(n.right));
+    // `require("./a")`, or `require("./a").pay`.
+    let call = ts.isVariableDeclaration(n) ? n.initializer : undefined, part: string | undefined; while (call && ts.isPropertyAccessExpression(call)) { part = call.name.text; call = call.expression; }
+    if (ts.isVariableDeclaration(n) && call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === "require") {
+      const mod = text(call.arguments[0]);
+      if (mod !== undefined) for (const b of ts.isIdentifier(n.name) ? [{ name: n.name, was: null }] : n.name.elements.flatMap((e) => (ts.isBindingElement(e) && ts.isIdentifier(e.name) ? [{ name: e.name, was: e.propertyName && ts.isIdentifier(e.propertyName) ? e.propertyName.text : e.name.text }] : []))) local.set(b.name.text, { mod, name: part ?? b.was });
     }
     if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       const to = n.left.getText(sf).match(/^(?:module\.)?exports(?:\.(\w+))?$/);
@@ -77,7 +89,11 @@ function jsLinks(path: string, src: string): Links {
       if (!u) out.unsure = RUNTIME; else { out.uses.push(...u); if (shown !== undefined) out.passes.push(...u.map((x) => ({ ...x, as: shown! }))); }
     }
     if (ts.isStringLiteralLike(n) && (n.text.startsWith("./") || n.text.startsWith("../") || (ALIAS.test(n.text) && !/^@[^/]*$/.test(n.text)))) {
-      const star = n.text.indexOf("*"); out.uses.push({ mod: star < 0 ? n.text : n.text.slice(0, star), name: null, prefix: star >= 0, soft: true });
+      const star = n.text.search(/[*{]/); out.uses.push({ mod: star < 0 ? n.text : n.text.slice(0, star), name: null, prefix: star >= 0, soft: true });
+    }
+    // `import.meta.glob("/src/pages/*.ts")` and `require.context("./ui")` take in whole folders.
+    if (ts.isCallExpression(n) && /^(import\.meta\.glob(Eager)?|require\.context)$/.test(n.expression.getText(sf))) for (const a of n.arguments.slice(0, 1).flatMap((x) => (ts.isArrayLiteralExpression(x) ? [...x.elements] : [x]))) {
+      const t = text(a); if (t && /^\.{0,2}\//.test(t)) out.uses.push({ mod: n.expression.getText(sf) === "require.context" ? `${t.replace(/\/$/, "")}/` : t.replace(/[*{][\s\S]*$/, ""), name: null, prefix: true, soft: true });
     }
     ts.forEachChild(n, (c) => walk(c, shown));
   };
@@ -99,7 +115,8 @@ function jsLinks(path: string, src: string): Links {
   };
   try { ts.forEachChild(sf, (n) => walk(n, undefined)); } catch (e) { if (!(e instanceof RangeError)) throw e; out.unsure = "is nested too deeply to read"; }
   // `import { a } from "./a"; export { a }` hands it on too.
-  for (const [as, name] of sent) for (const x of [name, ...(held.get(name) ?? [])]) { const u = local.get(x); if (u) out.passes.push({ ...u, as: as || null }); }
+  for (const [as, name] of sent) { const all = new Set([name]); for (const y of all) for (const z of held.get(y) ?? []) all.add(z); for (const x of all) { const u = local.get(x); if (u) out.passes.push({ ...u, as: as || null }); } }
+  if (/\bexports\b/.test(src) && !sf.statements.some((n) => ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isExportAssignment(n))) out.whole = true;
   return out;
 }
 
@@ -134,24 +151,33 @@ export function linker(repo: string, head: string) {
     const json = (p: string) => ts.parseConfigFileTextToJson(p, text.get(p) ?? "").config ?? {}, dirOf = (p: string) => (posix.dirname(p) === "." ? "" : posix.dirname(p));
     // A shared config in another folder works for the folder of the one that extends it.
     const uses = new Map<string, Set<string>>(cfg.map((p) => [p, new Set([dirOf(p)])]));
-    for (const p of cfg) for (let at = [p], i = 0; at.length && i < 10; i++) {
-      at = at.flatMap((q) => strings(json(q).extends).filter((x) => /^\.\.?\//.test(x)).flatMap((x) => { const to = posix.join(dirOf(q), latin1(x)); return [to, to + ".json"].filter((t) => here.has(t)).slice(0, 1); }));
+    for (const p of cfg) for (let at = [p], i = 0, been = new Set(at); at.length && i < 10; i++) {
+      at = [...new Set(at.flatMap((q) => strings(json(q).extends).filter((x) => /^\.\.?\//.test(x)).flatMap((x) => { const to = posix.join(dirOf(q), latin1(x)); return [to, to + ".json"].filter((t) => here.has(t)).slice(0, 1); })))].filter((t) => !been.has(t)); for (const t of at) been.add(t);
       read(at); for (const q of at) uses.set(q, (uses.get(q) ?? new Set()).add(dirOf(p)));
     }
     for (const [p, dirs] of uses) for (const dir of dirs) {
       const o = json(p).compilerOptions; if (!o || typeof o !== "object") continue;
-      const base = typeof o.baseUrl === "string" ? o.baseUrl : undefined, paths = Object.entries(o.paths ?? {}).map(([k, v]): [string, string[]] => [k, strings(v).map((t) => posix.join(dirOf(p), latin1(base ?? "."), latin1(t)))]);
+      const base = typeof o.baseUrl === "string" ? o.baseUrl : undefined, paths = Object.entries(o.paths ?? {}).map(([k, v]): [string, string[]] => [k, strings(v).map((t) => (t.startsWith("${configDir}") ? posix.join(dir, latin1(t.slice(12).replace(/^\//, ""))) : posix.join(dirOf(p), latin1(base ?? "."), latin1(t))))]);
       if (base !== undefined || paths.length) configs.push({ dir, base: base === undefined ? undefined : posix.join(dirOf(p), latin1(base)), paths });
     }
     configs.sort((a, b) => b.dir.length - a.dir.length);
+    const listed = new Map<string, { from: string; what: string }[]>(), weak = new Set<Package>();
     for (const p of pkg) {
-      const j = json(p); for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) for (const d of Object.keys(j[k] ?? {})) outside.add(d);
+      const j = json(p); for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) for (const [d, what] of Object.entries(j[k] ?? {})) { outside.add(d); if (typeof what === "string") add(listed, d, { from: dirOf(p), what }); }
       mains.set(dirOf(p), [j.source, j.main, j.module, j.types].flatMap(strings).map((x) => posix.join(dirOf(p), latin1(x))));
-      if (typeof j.name !== "string" || !j.name || /(^|\/)(__)?(tests?|fixtures?|examples?|templates?)(__)?\//.test(p)) continue;
+      if (typeof j.name !== "string" || !j.name) continue;
       const entries: Record<string, string[]> = { ".": [j.source, j.main, j.module, j.types].flatMap(strings) };
       if (j.exports && typeof j.exports === "object" && Object.keys(j.exports).some((k) => k.startsWith("."))) for (const [k, v] of Object.entries(j.exports)) entries[k] = [...(entries[k] ?? []), ...strings(v)];
       else entries["."].push(...strings(j.exports));
-      packages.push({ dir: dirOf(p), name: j.name, entries });
+      const made = { dir: dirOf(p), name: j.name, entries }; packages.push(made); if (/(^|\/)(__)?(tests?|fixtures?|examples?|templates?)(__)?\//.test(p)) weak.add(made);
+    }
+    // One in a folder like `templates` can be a real package or a made-up one for a test. It's real if nothing says the name means something else.
+    const strong = new Set(packages.filter((p) => !weak.has(p)).map((p) => p.name)), all_ = packages;
+    packages = all_.filter((p) => !weak.has(p) || (!strong.has(p.name) && (!listed.has(p.name) || listed.get(p.name)!.some((x) => /^(workspace:|file:|link:|portal:|\*$)/.test(x.what)))));
+    // `"shared": "file:../packages/ui"` and `"ui": "workspace:@acme/ui@*"` give a package another name.
+    for (const [name, xs] of listed) if (!packages.some((p) => p.name === name)) for (const { from, what } of xs) {
+      const path = what.match(/^(?:file|link|portal|workspace):(\.\.?\/.*|\.\.?)$/)?.[1], other = what.match(/^(?:workspace|npm):(@?[^@]+)@/)?.[1], to = all_.find((p) => (path ? p.dir === posix.join(from, latin1(path)).replace(/\/$/, "") : !!other && p.name === other));
+      if (to) { packages.push({ ...to, name }); break; }
     }
     for (const p of packages) outside.delete(p.name);
   };
@@ -160,6 +186,8 @@ export function linker(repo: string, head: string) {
   const places = (from: string, mod: string): { at: string[]; sure: boolean; within?: string } => {
     const m = latin1(mod.replace(/[?#].*$/, (x, i: number) => (i ? "" : x)));
     if (/^\.\.?(\/|$)/.test(m)) { const to = posix.join(posix.dirname(from), m); return { at: [to, ...(mains.get(to.replace(/\/$/, "")) ?? [])], sure: true }; }
+    // Tools like Vite start these at the project's own folder.
+    if (m.startsWith("/")) return { at: ["", ...[...mains.keys()].filter((d) => d && from.startsWith(d + "/"))].map((d) => posix.join(d, m.slice(1))), sure: true };
     // A build tool's own kind of import, like "worker:jobs/Proxy": what follows the colon is often a path.
     const own = /^(?!(?:node|bun|npm|jsr|data|https?|file|cloudflare):)[a-z][\w+.-]*:(.+)$/i.exec(m)?.[1];
     if (own) {
@@ -235,7 +263,7 @@ export function linker(repo: string, head: string) {
     linksOf(start);
     for (const p of start) { const l = known.get(p)!; if (l.unsure) say(p, l.unsure); next.push(...l.uses.map((use) => ({ file: p, use, first: p }))); }
     while (next.length) {
-      const through: { file: string; name: string | null; first: string }[] = [];
+      const through: { file: string; name: string | null; first: string; star?: boolean }[] = [];
       for (const { file, use, first } of next) {
         let to: string[];
         if (file.endsWith(".py")) to = python(file, use);
@@ -246,16 +274,16 @@ export function linker(repo: string, head: string) {
         }
         for (const t of to) {
           if (changed.has(t) && t !== first && !start.includes(t) && !used.has(t)) used.set(t, start.includes(file) ? null : file);
-          const id = `${t}\0${use.name}`; if (done.has(id) || !(CODE.test(t) || t.endsWith(".py"))) continue;
-          done.add(id); through.push({ file: t, name: use.name, first });
+          const id = `${t}\0${use.name}\0${use.star ?? ""}`; if (done.has(id) || !(CODE.test(t) || t.endsWith(".py"))) continue;
+          done.add(id); through.push({ file: t, name: use.name, first, star: use.star });
         }
       }
       if (done.size > 5000) { say(start[0], "has too many links to follow"); break; }
       linksOf([...new Set(through.map((t) => t.file))]);
-      next = through.flatMap(({ file, name, first }) => {
+      next = through.flatMap(({ file, name, first, star }) => {
         // Importing a whole Python module isn't asking for everything it imports, unless it's a package's front page.
-        if (name === null && file.endsWith(".py") && !file.endsWith("__init__.py")) return [];
-        const { lazy } = known.get(file)!; if (lazy && name && !lazy.includes(name) && !start.includes(file)) say(first, `gets \`${clean(name)}\` from ${codeName(file)}, which finds it by a name that's only known when it runs`);
+        if (name === null && !star && file.endsWith(".py") && !file.endsWith("__init__.py")) return [];
+        const { lazy, whole } = known.get(file)!; if (whole && name === "default") name = null; if (lazy && name && !lazy.includes(name) && !start.includes(file)) say(first, `gets \`${clean(name)}\` from ${codeName(file)}, which finds it by a name that's only known when it runs`);
         return known.get(file)!.passes.filter((p) => name === null || p.as === null || p.as === name).map(({ as, ...p }) => ({ file, first, use: as === null && p.name === null ? { ...p, name } : p }));
       });
     }
@@ -301,11 +329,12 @@ export function named(path: string, src: string, others: string[]): string[] {
     const to = o.replace(/^(\.github\/.+)\/action\.ya?ml$/, "$1"), file = posix.basename(to), dir = posix.basename(posix.dirname(to)); if (!text.includes(file)) return false;
     if (dir !== "." && dir && new RegExp(`(^|[^\\w.-])${esc(dir)}/${esc(file)}(?![\\w-]|\\.\\w)`).test(text)) return true;
     // A path that starts from this file's folder, like "../config.php", or one put together from parts.
-    const parts = [...text.matchAll(new RegExp(`((?:[\\w.@-]*/)+)${esc(file)}(?![\\w-]|\\.\\w)`, "g"))].map((m) => m[1]);
+    // Reads backward from the name, because looking for it from every letter of a long text would take minutes.
+    const parts: string[] = []; for (let i = text.indexOf(file); i >= 0; i = text.indexOf(file, i + 1)) if (text[i - 1] === "/" && !/^(?:[\w-]|\.\w)/.test(text.slice(i + file.length, i + file.length + 2))) { let a = i; while (a && /[\w.@/-]/.test(text[a - 1])) a--; parts.push(text.slice(a, i)); }
     if (parts.some((p) => /(^|\/)\.\.?\//.test(p) && [here, ...(/dirname\(\s*(__DIR__|__FILE__)/.test(text) ? [posix.dirname(here)] : [])].some((d) => posix.join(d, p, file) === to))) return true;
     if (posix.dirname(to) === posix.dirname(here) && here !== "." && new RegExp(`dirname\\(\\s*__DIR__\\s*\\)\\s*\\.\\s*["']/${esc(file)}["']`).test(text)) return true;
     if ([...text.matchAll(new RegExp(`["'\`]([\\w.-]+)["'\`]\\s*[,/]\\s*["'\`]${esc(file)}["'\`]`, "g"))].some((m) => m[1] === dir || (m[1] === ".." && posix.dirname(posix.dirname(path)) === posix.dirname(to)))) return true;
-    if (/\.ya?ml$/.test(path) && posix.dirname(o) === here && new RegExp(`(:|^\\s*-)\\s+${esc(file)}\\s*$`, "m").test(text)) return true;
+    if (/\.ya?ml$/.test(path) && posix.dirname(o) === here && new RegExp(`(:|^[ \\t]*-)[ \\t]+${esc(file)}[ \\t\\r]*$`, "m").test(text)) return true;
     // In a script or a Dockerfile, a name doesn't need quotes.
     return posix.dirname(o) === posix.dirname(path) && (new RegExp(`(["'\`])(\\./|/)?${esc(file)}\\1`).test(text) || (LOOSE.test(path) && new RegExp(`(^|[\\s="'(/])${esc(file)}(?![\\w-]|\\.\\w)`, "m").test(text)));
   });

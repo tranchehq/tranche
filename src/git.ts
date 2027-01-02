@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DATA } from "./setup.ts";
 import { tool } from "./tools.ts";
 
 const ENV = {
-  ...process.env, GIT_TERMINAL_PROMPT: "0",
+  ...process.env, GIT_TERMINAL_PROMPT: "0", /* It would win over -U0. */ GIT_DIFF_OPTS: "",
   GIT_AUTHOR_NAME: "tranche", GIT_AUTHOR_EMAIL: "tranche@localhost",
   GIT_COMMITTER_NAME: "tranche", GIT_COMMITTER_EMAIL: "tranche@localhost",
 };
@@ -25,11 +26,15 @@ export function withInput<T>(input: string | Buffer, start: (stdin: number) => T
 
 /** The user's own settings that would change what a diff lists. */
 const PLAIN = ["-c", "diff.orderFile=/dev/null", "-c", "diff.ignoreSubmodules=none", "-c", "diff.submodule=short"];
+/** Some people tell Git to refuse repositories without a working folder. The ones Tranche downloads are like that. */
+const OWN = ["-c", "safe.bareRepository=all"];
 /** Output is latin1 so file bytes survive a round trip unchanged. */
 export function git(repo: string, args: string[], input?: string, env: Record<string, string> = {}): string {
-  const run = (stdin: number | "ignore") => execFileSync(tool("git")[0], ["-C", repo, ...PLAIN, ...args], { env: { ...ENV, ...env }, maxBuffer: 1 << 29, stdio: [stdin, "pipe", "pipe"] }).toString("latin1");
+  const run = (stdin: number | "ignore") => execFileSync(tool("git")[0], ["-C", repo, ...PLAIN, ...(repo.startsWith(DATA) ? OWN : []), ...args], { env: { ...ENV, ...env }, maxBuffer: 1 << 29, stdio: [stdin, "pipe", "pipe"] }).toString("latin1");
   return input === undefined ? run("ignore") : withInput(Buffer.from(input, "latin1"), run);
 }
+/** A diff for a person to read. The code's own .gitattributes could call it binary, which would hide it, so Git reads them from an empty folder. */
+export const readable = (repo: string, from: string, to: string) => visible(utf8(git(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", from, to], undefined, { GIT_ATTR_SOURCE: git(repo, ["mktree"], "").trim() })));
 /**
  * Text from a PR that's safe to print. Escape codes can repaint a terminal, a lone carriage return can hide what's before it, and
  * direction marks can make code read differently from how it runs. Characters with no width can hide in a name. They're shown as symbols instead.
