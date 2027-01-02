@@ -57,6 +57,9 @@ export function reviewSummary({ pieces, gone, dropped }: ReturnType<typeof statu
   ];
 }
 
+/** "piece 2" or "pieces 2, 4". */
+export const some = (numbers: number[]) => `piece${numbers.length === 1 ? "" : "s"} ${numbers.join(", ")}`;
+
 /** Removes branches Tranche made for an earlier version. Git keeps one that is checked out, and nobody else's are touched. */
 function tidy(repo: string, here: string, count: number, replaces?: RegExp) {
   const mine = git(repo, ["for-each-ref", "--format=%(refname:short)%09%(authoremail)", "refs/heads/tranche/"]).split("\n").map((l) => l.split("\t")).filter(([, who]) => who === "<tranche@localhost>").map(([b]) => b);
@@ -93,6 +96,10 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
     let moved: Set<string>; try { moved = new Set(git(c.repo, ["diff", "--name-only", "--no-renames", "-z", review!.pieces[i].from!, c.head]).split("\0")); } catch { continue; }
     review!.pieces.forEach((p, j) => { if (!p.asked && (p.state === "changed" ? p.fresh.some((f) => moved.has(f.unit.path)) : p.state === "unreviewed" && plan.pieces[j].title.startsWith(ADDED))) also.add(j + 1); });
   }
+
+  const extra = [...also].sort((a, b) => a - b), newLines = (i: number) => (review!.pieces[i].state === "changed" ? unread(review!.pieces[i]) : c.units.filter((u) => plan.pieces[i].units.includes(u.id) && !generated.has(u.path)).reduce((n, u) => n + u.added + u.removed, 0));
+  /** Pieces nobody sent back that changed along with the ones somebody did. */
+  const beyond = extra.length ? { sent: backs.map((i) => i + 1), also: extra, lines: extra.reduce((n, i) => n + newLines(i - 1), 0) } : undefined;
 
   const prints = edits(c), stale = review ? plan.pieces.flatMap((p, i) => ((review.pieces[i].fresh.length || review.pieces[i].taken || p.reason.includes(UNRATED)) && unadvised(p, prints) ? [i] : [])) : [];
   if (advise && to.ai !== "none" && stale.length) {
@@ -154,7 +161,7 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
   const md = visible([
     `# ${src.title}`, "", `${url ?? src.from ?? src.repo}`, "", `**+${all.add} -${all.del} in ${c.files.length} files → ${rows.length} piece${rows.length > 1 ? "s" : ""}**`, "",
     ...(review ? reviewSummary(review) : []),
-    ...(also.size ? [`⚠️ You sent back piece${backs.length > 1 ? "s" : ""} ${backs.map((i) => i + 1).join(", ")}, but piece${also.size > 1 ? "s" : ""} ${[...also].sort((a, b) => a - b).join(", ")} changed since then too.`, ""] : []),
+    ...(beyond ? [`⚠️ You sent back ${some(beyond.sent)}, but ${some(beyond.also)} changed since then too (${beyond.lines} line${beyond.lines === 1 ? "" : "s"} to read).`, ""] : []),
     ...(plan.byFile ? [`Split by file, without AI${plan.byFile === true ? "" : `, because ${plan.byFile}`}.`, ""] : []),
     quiet ? `There's no advice on what to check${review ? "" : ", so read each piece in full"}.` : "What to check in each piece was written by AI. It can be wrong or miss problems, so read the code too.", "",
     ...rows.flatMap((r, i) => [
@@ -171,5 +178,5 @@ export async function analyze(src: Source, { url, before: saved, reuse, check: c
     ...(inFull.length ? [`- ⚪ AI read ${inFull.length === plan.pieces.length ? "every piece" : `${inFull.length} of ${plan.pieces.length} pieces`} in full to look for bugs. It misses most of them, so an empty list doesn't mean there are none.`] : []),
     ...(plan.merged ? [`- ⚠️ ${plan.merged} pair${plan.merged > 1 ? "s" : ""} of pieces could not stand alone and were joined.`] : []), "",
   ].join("\n"));
-  return { c, plan, rows, review, md, all, headTree, /** The decisions so far, under the names files have now. */ approvals };
+  return { c, plan, rows, review, beyond, md, all, headTree, /** The decisions so far, under the names files have now. */ approvals };
 }

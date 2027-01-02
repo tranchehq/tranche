@@ -331,3 +331,11 @@ test("a short GitHub outage is waited out, and nothing is posted twice", async (
   const d = answers(404, 200); await assert.rejects(d.api("GET", "/a"), /said 404/); assert.equal(d.calls(), 1);
   const e = answers(500, 500, 500, 500, 200); await assert.rejects(e.api("GET", "/a"), /said 500/); assert.equal(e.calls(), 4);
 });
+
+test("a push that goes beyond what was asked for is pointed out", async () => {
+  const { say, go, push, report } = world(); await go(0);
+  say("sam", "/tranche approve 1", 50); say("sam", "/tranche changes 2: fix line 5", 60); await go(61);
+  push({ "b.py": L("b", " + 1") }); await go(120); assert.doesNotMatch(report(), /changed since then too/, "only what was asked");
+  push({ "a.py": L("a", " + 1"), "b.py": L("b", " + 1") }); await go(180); assert.match(report(), /Changes were asked for in piece 2, but piece 1 changed since then too: 2 lines to read\./);
+  push({ "b.py": L("b", " + 1"), "new.py": "x = 1\ny = 2\nz = 3\n" }); await go(240); assert.match(report(), /but piece 3 changed since then too: 3 lines to read\./);
+});

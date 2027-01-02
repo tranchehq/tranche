@@ -67,7 +67,7 @@ test("sending a piece back, from the command to the next report", () => {
   const done = T({}, "changes", X, "2", "--note", "still broken", "--fix"); assert.equal(done.status, 0, done.all); assert.match(done.stdout, /Fixed it\.[\s\S]*-b2\n\+fixed[\s\S]*only changed code in the pieces you sent back[\s\S]*git merge --ff-only tranche-fix\/feat-x-2/);
   assert.equal(git("log", "-1", "--format=%an %s", "tranche-fix/feat-x-2").stdout.trim(), "Sam Address review: still broken"); assert.equal(git("status", "--porcelain").stdout, "");
   git("merge", "-q", "--ff-only", "tranche-fix/feat-x-2"); assert.match(T({}, "fix", X).all, /has changed since the last report/); const next = T({}, X).stdout; assert.match(next, /1 still approved.*1 changed \(2 lines to read; 1 piece you sent back\)/); assert.doesNotMatch(next, /changed since then too/);
-  T({}, "changes", X, "2", "--note", "no"); save("a9\n", "b9\n"); assert.match(T({}, X).stdout, /You sent back piece 2, but piece 1 changed since then too/);
+  T({}, "changes", X, "2", "--note", "no"); save("a9\n", "b9\n"); assert.match(T({}, X).stdout, /You sent back piece 2, but piece 1 changed since then too \(2 lines to read\)/);
 });
 
 test("a fix that reaches approved lines or removes the file is named, even right beside the piece", async () => {
