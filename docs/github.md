@@ -110,7 +110,7 @@ tranche share https://github.com/owner/repo/pull/123  # put the plan on the PR
 | Comment on the PR | What it does |
 | --- | --- |
 | `/tranche approve 1 3` | Approves pieces 1 and 3. `1-3` works too. |
-| `/tranche changes 2: what to fix` | Asks for changes in piece 2. After the next push, the plan shows only what's new in it. |
+| `/tranche changes 2: what to fix` | Asks for changes in piece 2. After the next push, the plan shows only what's new in it, and warns if pieces nobody sent back changed too. |
 | `/tranche` | Refreshes the plan, or splits a PR that has none, whatever its size |
 
 To take a decision back, delete the comment that made it. If Tranche can't read a command, the plan says so. Don't write anything after the numbers of an approval: it could be a condition, so it isn't counted.

@@ -36,6 +36,8 @@ const PROJECTS: Record<string, Project> = {
     extra: { "app/Keep.java": "package app;\npublic class Keep { public static int keep() { return 1; } }\n" },
     files: {
       "lib/Shape.java": [null, "package lib;\npublic class Shape {\n  public static final int LIMIT = 3;\n  private final int width;\n  public Shape(int width) { this.width = width; }\n  public int area() { return width * LIMIT; }\n}\n"],
+      "lib/Extra.java": [null, "package lib;\npublic class Extra { public static int more() { return 1; } }\n"],
+      "app/Star.java": ["package app;\nclass Star { }\n", "package app;\nimport java.util.*;\nimport lib.*;\nclass Star { List<String> x; int y = Extra.more(); }\n"],
       "app/Mode.java": ["package app;\nenum Mode { OLD }\n", "package app;\nenum Mode { FAST, SLOW }\n"],
       "app/Main.java": ["package app;\npublic class Main { static Mode go() { int area = Keep.keep(); return Mode.OLD; } }\n", "package app;\nimport lib.Shape;\npublic class Main {\n  static Mode go() { Shape s = new Shape(2); return s.area() > Shape.LIMIT ? Mode.FAST : Mode.SLOW; }\n}\n"],
     },
@@ -60,11 +62,12 @@ const PROJECTS: Record<string, Project> = {
     },
   },
   PHP: {
-    needs: "php --version", build: "php main.php",
+    needs: "php --version", build: "php main.php && php full.php",
     extra: { "load.php": "<?php\nspl_autoload_register(function ($c) { $f = str_replace('\\\\', '/', $c) . '.php'; if (is_file($f)) require $f; });\n" },
     files: {
       "Lib/Shape.php": [null, "<?php\nnamespace Lib;\nclass Shape {\n  const LIMIT = 3;\n  public function __construct(public int $width) {}\n  public function area(): int { return $this->width * self::LIMIT; }\n  public static function make(int $w): self { return new self($w); }\n}\n"],
       "Lib/Mode.php": ["<?php\nnamespace Lib;\nclass Mode { const OLD = 1; }\n", "<?php\nnamespace Lib;\nclass Mode { const FAST = 2; }\n"],
+      "full.php": ["<?php\nnamespace App;\nrequire_once 'load.php';\n\\strlen('a');\n", "<?php\nnamespace App;\nrequire_once 'load.php';\necho (new \\Lib\\Shape(2))->area(), \\strlen('a');\n"],
       "main.php": ["<?php\nrequire 'load.php';\nuse Lib\\Mode;\n$area = Mode::OLD;\necho strtoupper('area');\n", "<?php\nrequire 'load.php';\nuse Lib\\{Mode, Shape};\n$s = Shape::make(2);\necho $s->area() + Shape::LIMIT + Mode::FAST;\n"],
     },
   },
@@ -111,4 +114,11 @@ test("an approved piece is linked to the files whose code it names", () => {
   assert.deepEqual(reliesOn("x/A.java", ["y/B.java", "y/C.java"], new Map(Object.entries(java))), ["y/B.java"]);
   const cpp: Files = { "s/a.cpp": "#include \"b.h\"\nint x;\n", "s/b.h": "int y;\n", "s/c.h": "int z;\n" };
   assert.deepEqual(reliesOn("s/a.cpp", ["s/b.h", "s/c.h"], new Map(Object.entries(cpp))), ["s/b.h"]);
+});
+
+test("a type placeholder like T isn't code from another file", () => {
+  const no = (a: string, src: string, b: string, other: string) => assert.deepEqual(reliesOn(a, [b], new Map([[a, src], [b, other]])), [], a);
+  no("a.h", "template <typename T>\nstruct box { T x; };\ntemplate <typename T> T id(T v);\n", "b.cpp", "struct T { int q; };\n");
+  no("a.cs", "class Box<T> { T x; T Go(T v) => v; }", "b.cs", "class T {}"); no("a.java", "class Box<T> { T x; T go(T v) { return v; } }", "b.java", "class T {}");
+  no("a.go", "package p\ntype Box[T any] struct { x T }\nfunc Id[T any](v T) T { return v }\n", "b.go", "package p\ntype T struct{}\n");
 });

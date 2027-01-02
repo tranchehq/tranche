@@ -10,19 +10,20 @@ const isPartial = (repo: string) => {
 /** The contents of many blobs in one go. One that can't be found is null. */
 export function blobs(repo: string, ids: string[]): Map<string, string | null> {
   const want = [...new Set(ids)], got = new Map<string, string | null>(); if (!want.length) return got;
-  // PRs are downloaded without file contents. Get these in one go: Git would otherwise ask for them one at a time.
-  if (isPartial(repo)) try {
-    const lack = git(repo, ["cat-file", "--batch-check"], want.join("\n") + "\n", { GIT_NO_LAZY_FETCH: "1" }).split("\n").flatMap((l) => (l.endsWith(" missing") ? [l.split(" ")[0]] : []));
-    if (lack.length) git(repo, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "origin"], lack.join("\n") + "\n");
-  } catch { /* Git still gets them below, only slower */ }
-  const out = git(repo, ["cat-file", "--batch"], want.join("\n") + "\n");
-  let at = 0;
-  for (const id of want) {
-    const end = out.indexOf("\n", at), size = out.slice(at, end).match(/^[0-9a-f]+ blob (\d+)$/)?.[1];
-    at = end + 1; if (size === undefined) { got.set(id, null); continue; }
-    got.set(id, out.slice(at, at + +size)); at += +size + 1;
-  }
-  return got;
+  const read = (some: string[], env?: Record<string, string>) => {
+    const out = git(repo, ["cat-file", "--batch"], some.join("\n") + "\n", env); let at = 0;
+    for (const id of some) {
+      const end = out.indexOf("\n", at), size = out.slice(at, end).match(/^[0-9a-f]+ blob (\d+)$/)?.[1];
+      at = end + 1; if (size === undefined) { got.set(id, null); continue; }
+      got.set(id, out.slice(at, at + +size)); at += +size + 1;
+    }
+  };
+  if (!isPartial(repo)) { read(want); return got; }
+  // PRs are downloaded without file contents. What isn't here yet is fetched in one go: Git would otherwise ask for it one at a time.
+  try { read(want, { GIT_NO_LAZY_FETCH: "1" }); } catch { for (const id of want) got.set(id, null); }
+  const lack = want.filter((id) => got.get(id) === null); if (!lack.length) return got;
+  try { git(repo, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "origin"], lack.join("\n") + "\n"); } catch { /* Git still gets them below, only slower */ }
+  read(lack); return got;
 }
 
 /** The files in one version of the repository. Links and submodules are only listed in `modes`, since they have no code of their own. */

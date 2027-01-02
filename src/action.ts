@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { codeName, git, utf8, visible } from "./git.ts";
-import { analyze, BADGE, bugList, fetchPr, type Source } from "./report.ts";
+import { analyze, BADGE, bugList, fetchPr, some, type Source } from "./report.ts";
 import { readConfig } from "./risk.ts";
 import { approve, describe, orphans, snapshot, unread, UNRATED, type Review } from "./review.ts";
 
@@ -106,6 +106,7 @@ export function render(r: Result, url: string, state: State, notes: string[], me
     ...notes.flatMap((n) => [`> ${n}`, ""]),
     "| | Piece | Lines | Care | Status |", "| --- | --- | --- | --- | --- |",
     ...rows.map((x, i) => `| ${i + 1} | ${safe(x.title)} | ${x.review?.state === "changed" ? `${unread(x.review)} new of ${x.toReview}` : x.toReview} | ${BADGE[x.level].replace(" review", "")} | ${STATE[x.review?.state ?? "unreviewed"]}${x.review?.asked && x.review.state === "changed" ? " after a request" : ""} |`), "",
+    ...(r.beyond ? [`⚠️ Changes were asked for in ${some(r.beyond.sent)}, but ${some(r.beyond.also)} changed since then too: ${r.beyond.lines} line${r.beyond.lines === 1 ? "" : "s"} to read.`, ""] : []),
     ...(r.review?.gone.length ? [`⚠️ Approved edits are no longer in the PR: ${r.review.gone.slice(0, 10).map(codeName).join(", ")}${mergeCheck && orphans(state.review).length ? ". Approving any piece confirms that this is fine." : ""}`, ""] : []),
     ...(r.review?.dropped ?? []).slice(0, 10).flatMap((d) => [`ℹ️ ${safe(d.piece)} was sent back, and it's no longer in the PR: ${d.paths.slice(0, 10).map(codeName).join(", ")}`, ""]),
     ...(detail >= 0 ? rows.flatMap((x, i) => [
