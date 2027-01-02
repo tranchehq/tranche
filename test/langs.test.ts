@@ -115,3 +115,10 @@ test("an approved piece is linked to the files whose code it names", () => {
   const cpp: Files = { "s/a.cpp": "#include \"b.h\"\nint x;\n", "s/b.h": "int y;\n", "s/c.h": "int z;\n" };
   assert.deepEqual(reliesOn("s/a.cpp", ["s/b.h", "s/c.h"], new Map(Object.entries(cpp))), ["s/b.h"]);
 });
+
+test("a type placeholder like T isn't code from another file", () => {
+  const no = (a: string, src: string, b: string, other: string) => assert.deepEqual(reliesOn(a, [b], new Map([[a, src], [b, other]])), [], a);
+  no("a.h", "template <typename T>\nstruct box { T x; };\ntemplate <typename T> T id(T v);\n", "b.cpp", "struct T { int q; };\n");
+  no("a.cs", "class Box<T> { T x; T Go(T v) => v; }", "b.cs", "class T {}"); no("a.java", "class Box<T> { T x; T go(T v) { return v; } }", "b.java", "class T {}");
+  no("a.go", "package p\ntype Box[T any] struct { x T }\nfunc Id[T any](v T) T { return v }\n", "b.go", "package p\ntype T struct{}\n");
+});

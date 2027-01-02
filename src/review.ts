@@ -263,7 +263,8 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     const seen = approvals.filter((a) => a.path === path), last = seen.findLast((a) => a.whole) ?? seen.at(-1);
     return last && (last.whole || seen.filter((a) => a.head === last.head).length === last.of) ? last : undefined;
   };
-  const save = c.store, hunksOf = (from: string, to: string) => hunksIn(git(c.repo, ["diff", ...DIFF, "--text", from, to]));
+  const save = c.store, compared = new Map<string, ReturnType<typeof hunksIn>>();
+  const hunksOf = (from: string, to: string) => { const key = `${from} ${to}`; if (!compared.has(key)) compared.set(key, hunksIn(git(c.repo, ["diff", ...DIFF, "--text", from, to]))); return compared.get(key)!; };
   const isBinary = (text: string) => text.slice(0, 8000).includes("\0");
   /** What the base branch had in a file when it was last read, and what it has now. Undefined if that can't be told, and null for no such file. */
   const bases = (path: string, { head, base, was: old }: Mark): { was: string | null; now: string | null } | undefined => {

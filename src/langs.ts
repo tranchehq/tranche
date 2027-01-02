@@ -77,7 +77,7 @@ type N = { t: string; f: string | null; s: string; c: N[] };
 type Def = { name: string; owner: string; member: boolean };
 /** `via` is what the name was reached through: "" for nothing, "?" when that can't be known. */
 type Use = { name: string; via: string; path: boolean; owners: string[] };
-export type Names = { error: boolean; pkg: string; defs: Def[]; uses: Use[]; locals: Set<string>; /** Names that are local in one function, but not where another one uses them. */ free: Set<string>; imports: { name: string; from: string }[]; /** Java packages taken in whole, with `import b.*`. */ stars: string[]; files: string[] };
+export type Names = { error: boolean; pkg: string; defs: Def[]; uses: Use[]; locals: Set<string>; /** Names that are local in one function, but not where another one uses them. */ free: Set<string>; imports: { name: string; from: string }[]; /** Java packages taken in whole, with `import b.*`. */ stars: string[]; /** PHP names written in full, which need no import. */ full: { name: string; from: string }[]; files: string[] };
 
 function tree(lang: string, src: string): { root: N; error: boolean } {
   const p = parsers.get(lang);
@@ -99,12 +99,12 @@ const goName = (path: string) => { const s = path.split("/"), last = s.at(-1)!; 
 
 function read(lang: string, src: string): Names {
   const { names, rules } = LANGS[lang], isName = new Set(names), { root, error } = tree(lang, src);
-  const out: Names = { error, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], stars: [], files: [] }, seen = new Set<string>();
+  const out: Names = { error, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], stars: [], full: [], files: [] }, seen = new Set<string>();
   const leaves = (n: N): N[] => (isName.has(n.t) ? [n] : n.c.flatMap(leaves));
   const pick = (n: N, f: string) => (f === "*" ? n.c : f === "0" ? n.c.slice(0, 1) : f === "1" ? n.c.slice(1).slice(-1) : n.c.filter((c) => c.f === f));
   /** What one function names and has of its own. Outside of functions, nothing is hidden. */
   let spot = { own: new Set<string>(), used: new Set<string>() };
-  const local = (name: string) => { out.locals.add(name); spot.own.add(name); };
+  const types = new Set<string>(), local = (name: string) => { out.locals.add(name); spot.own.add(name); };
   const marks = new Map<N, (n: N) => void>();
   const mark = (n: N, act: (n: N) => void) => { if (!marks.has(n)) marks.set(n, act); };
   const use = (name: string, via: string, path: boolean, owners: string[]) => {
@@ -126,10 +126,10 @@ function read(lang: string, src: string): Names {
       if (n.t === "import_declaration") { const p = all(); if (n.c.some((c) => c.t === "asterisk")) out.stars.push(p.join(".")); else out.imports.push({ name: p.at(-1) ?? "", from: p.slice(0, -1).join(".") }); return true; }
     } else if (lang === "php") {
       if (n.t === "namespace_definition") out.pkg = pick(n, "name").flatMap(leaves).map((l) => l.s).join(".");
-      // `new \B\Order` needs no import, so it counts as one under a name nothing else has. Without the first slash it starts at an import or this package.
+      // `new \B\Order` needs no import, so it's kept apart. Without the first slash it starts at an import or this package.
       if (n.t === "qualified_name") {
         const p = all(), as = out.imports.find((i) => i.name === p[0]);
-        for (const from of as ? [[as.from, ...p.slice(1)]] : out.pkg ? [p, [out.pkg, ...p]] : [p]) { const f = from.join("."); if (!out.imports.some((i) => i.from === f)) out.imports.push({ name: "\\" + f, from: f }); }
+        for (const from of as ? [[as.from, ...p.slice(1)]] : out.pkg ? [p, [out.pkg, ...p]] : [p]) { const f = from.join("."); if (!out.full.some((i) => i.from === f)) out.full.push({ name: f, from: f }); }
       }
       if (n.t === "namespace_use_declaration") {
         const lead = n.c.filter((c) => c.t === "namespace_name").flatMap(leaves).map((l) => l.s);
@@ -195,7 +195,7 @@ function read(lang: string, src: string): Names {
         if (act === "Q") return use(x.s, "?", false, owners);
         // In patterns, a capitalised Rust or Ruby name is a constant or type, not a new variable.
         if (act === "L" && (lang === "rust" || lang === "rb") && /^[A-Z]/.test(x.s)) return use(x.s, "", false, owners);
-        if (act === "L" || act === "B" || (act === "D" && fn && n.t !== "enumerator")) { if (x.t !== "type_identifier" || act !== "L") { local(x.s); /* `config := config()` */ if (act !== "B" && leaves(n).some((y) => y !== x && y.s === x.s && !marks.has(y))) out.free.add(x.s); } else use(x.s, "", false, owners); return; }
+        if (act === "L" || act === "B" || (act === "D" && fn && n.t !== "enumerator")) { if (x.t !== "type_identifier" || act !== "L") { local(x.s); if (/type_param|const_parameter/.test(n.t)) types.add(x.s); /* `config := config()` */ if (act !== "B" && leaves(n).some((y) => y !== x && y.s === x.s && !marks.has(y))) out.free.add(x.s); } else use(x.s, "", false, owners); return; }
         def(x.s, owners.at(-1) ?? "", act === "M" || (act === "D" && owners.length > 0 && n.t !== "enumerator"));
         if (n.t === "enumerator") def(x.s, "", false);
       });
@@ -206,12 +206,14 @@ function read(lang: string, src: string): Names {
   };
   walk(root, [], false);
   for (const x of spot.used) out.free.add(x);
+  // The T of `Box<T>` is a placeholder wherever it stands.
+  for (const x of types) out.free.delete(x);
   return out;
 }
 
 /** Code nested too deeply to walk counts as unreadable, so it can't stop a whole review. */
 function readSafely(lang: string, src: string): Names {
-  try { return read(lang, src); } catch (e) { if (!(e instanceof RangeError)) throw e; return { error: true, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], stars: [], files: [] }; }
+  try { return read(lang, src); } catch (e) { if (!(e instanceof RangeError)) throw e; return { error: true, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], stars: [], full: [], files: [] }; }
 }
 const cache = new Map<string, Names>();
 export function namesFor(contents: Map<string, string | null>): Map<string, Names> {
@@ -305,14 +307,14 @@ export function gapFinder(before: Map<string, string | null>, after: Map<string,
         if (from.some((f) => (now.files.get(f.path)?.error || f.names.error) && count(contents, f.path) >= Math.max(...[before, after].filter((_, k) => ends[k].files.get(f.path) === f.names).map((at) => count(at, f.path))))) continue;
         if (from.length) out.add(`${p}: uses \`${u.name}\`, which isn't there yet or was already removed`);
       }
-      for (const i of n.imports) {
+      for (const i of [...n.imports, ...n.full]) {
         if (lang === "go") { // Go refuses to build with an unused import.
           const used = (x: Names) => x.uses.some((u) => !u.via && u.name === i.name);
           if (!["_", "."].includes(i.name) && !used(n) && was.some((w) => used(w) && w.imports.some((j) => j.name === i.name && j.from === i.from))) out.add(`${p}: imports \`${i.name}\` but doesn't use it yet`);
         } else if (lang === "java" || lang === "php" || lang === "rust") {
           const name = lang === "java" ? i.name : i.from.split(lang === "php" ? "." : "::").at(-1)!, mod = lang === "java" ? i.from : i.from.split(lang === "php" ? "." : "::").slice(0, -1).join(lang === "php" ? "." : "::");
           const find = (x: Index) => (x.by.get(lang + "\0" + name) ?? []).some((f) => !f.def.member && (lang === "rust" ? !!mod && rustFile(f.path, mod, p) : f.names.pkg === mod));
-          if (!find(now) && ends.some(find) && !ends.some((e) => !find(e) && e.files.get(p)?.imports.some((j) => j.from === i.from && j.name === i.name))) out.add(`${p}: imports \`${name}\`, which isn't there yet or was already removed`);
+          if (!find(now) && ends.some(find) && !ends.some((e) => !find(e) && [...(e.files.get(p)?.imports ?? []), ...(e.files.get(p)?.full ?? [])].some((j) => j.from === i.from && j.name === i.name))) out.add(`${p}: imports \`${name}\`, which isn't there yet or was already removed`);
         }
       }
       for (const f of n.files) {
