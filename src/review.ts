@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sameProgram } from "./check.ts";
@@ -31,9 +31,25 @@ export type Review = { head: string; base?: string; pieces: SavedPiece[]; approv
 
 export const load = (file: string): Review | undefined => {
   if (!existsSync(file)) return undefined;
-  try { return JSON.parse(readFileSync(file, "utf8")); } catch { throw new Error(`the saved review can't be read: ${file}. Move or delete that file to start this review again.`); }
+  try { const r = JSON.parse(readFileSync(file, "utf8")); if (r && !(Array.isArray(r.pieces) && Array.isArray(r.approvals))) throw 0; return r ?? undefined; } catch { throw new Error(`the saved review can't be read: ${file}. Move or delete that file to start this review again.`); }
 };
-export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file + ".new", JSON.stringify(r, null, 1)); renameSync(file + ".new", file); }
+export function save(file: string, r: Review) { mkdirSync(dirname(file), { recursive: true }); const next = `${file}.${process.pid}.new`; writeFileSync(next, JSON.stringify(r, null, 1)); renameSync(next, file); }
+/** Runs something that reads a review and saves it again, while no other Tranche does. Without this, two decisions made at once could lose one. */
+export function alone<T>(file: string, work: () => T): T {
+  const lock = `${file}.lock`; mkdirSync(dirname(file), { recursive: true });
+  for (let i = 0; ; i++) {
+    try { closeSync(openSync(lock, "wx")); break; } catch (e) {
+      // Windows says EPERM while another program is removing it.
+      if (!["EEXIST", "EPERM"].includes((e as NodeJS.ErrnoException).code!)) throw e;
+      // Saving takes well under a second, so an old one was left by a program that was stopped.
+      let old = 0; try { old = Date.now() - statSync(lock).mtimeMs; } catch { /* just removed */ }
+      if (old > 30_000) { rmSync(lock, { force: true }); continue; }
+      if (i > 400) throw new Error("another Tranche is saving this review, so nothing was saved. Please try again in a minute.");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return work(); } finally { rmSync(lock, { force: true }); }
+}
 
 /** Fingerprints ignore line numbers, so they survive rebases and edits elsewhere in the file. */
 export function edits(c: Change): Map<string, Edit> {
@@ -271,7 +287,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       const mid = want === seen ? last.blob : save(want), theirs = hunksOf(mid, id);
       /** Where a hunk is, counted from 0, before and after. One that only adds or removes is a point on the other side. */
       const span = (start: string, count = "1"): [number, number] => (+count ? [+start - 1, +start - 1 + +count] : [+start, +start]), old = (h: RegExpExecArray) => span(h[1], h[2]), now_ = (h: RegExpExecArray) => span(h[3], h[4]);
-      const meet = (a: [number, number], b: [number, number]) => a[0] <= b[1] && b[0] <= a[1], spot = (u: Unit): [number, number] => (u.newCount ? [u.newStart - 1, u.newStart - 1 + u.newCount] : [u.newStart, u.newStart]);
+      const meet = (a: [number, number], b: [number, number]) => a[0] <= b[1] && b[0] <= a[1], spot = (u: Unit): [number, number] => (!["edit", "new"].includes(u.kind) ? /* all its edits are in one */ [0, Infinity] : u.newCount ? [u.newStart - 1, u.newStart - 1 + u.newCount] : [u.newStart, u.newStart]);
       // Both sides changed the same place, and the author chose what stays. Neither side alone tells what's new there, so show all the PR does there now.
       const zones = clash.map((z): [number, number] => {
         const hit = theirs.filter((h) => meet(old(h), z)), move = (hs: typeof theirs) => hs.reduce((a, h) => a + +(h[4] ?? 1) - +(h[2] ?? 1), 0), before = move(theirs.filter((h) => old(h)[1] < z[0]));
@@ -300,7 +316,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
       // The text of a renamed file has all its edits in one, so it can't be shown in parts.
       if (full.some((u) => !["edit", "new"].includes(u.kind))) return null;
       // Half an edit reads like a mistake. Show the base's lines too, marked as such, where they share a name with new lines in the same function.
-      const news = [...parts.values()].flat(), big = news.reduce((a, h) => a + changedLines(h.body), 0) > open.reduce((a, u) => a + u.added + u.removed, 0), names = (h: Hunk) => new Set(h.body.split("\n").filter((l) => /^[-+]/.test(l)).flatMap((l) => l.match(/[A-Za-z_$][\w$]{2,}/g) ?? []).filter((w) => !COMMON.has(w)));
+      const news = [...parts.values()].flat(), lot = news.reduce((a, h) => a + changedLines(h.body), 0), big = lot > 40 && lot > open.reduce((a, u) => a + u.added + u.removed, 0), names = (h: Hunk) => new Set(h.body.split("\n").filter((l) => /^[-+]/.test(l)).flatMap((l) => l.match(/[A-Za-z_$][\w$]{2,}/g) ?? []).filter((w) => !COMMON.has(w)));
       const where = (h: Hunk) => h.head.replace(/^@@.*?@@/, "").trim(), out: Left = { path, lines: 0, at: [] }, beside: { h: Hunk; id: string }[] = [];
       for (const { h, id } of hidden) {
         const mine = names(h), near = news.some((n) => (Math.abs(n.first - h.first) < 30 || (where(n) && where(n) === where(h))) && [...names(n)].some((w) => mine.has(w)));
@@ -319,19 +335,20 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     let old = ""; try { old = git(c.repo, ["ls-tree", "-z", last.head, "--", literal(last.was ?? path)]).slice(0, 6); } catch { /* that version is gone */ }
     return /^\d{6}$/.test(old) && old !== now ? modeText(old, now) : "";
   };
+  const diffOf = (path: string) => { if (!diffs.has(path)) diffs.set(path, compare(path)); return diffs.get(path); };
   /** The unread edits of one piece, as they're shown. */
   const fresh = (units: Unit[]): Status["fresh"] => {
     const all = units.map((unit) => {
-      if (!diffs.has(unit.path)) diffs.set(unit.path, compare(unit.path));
-      return { unit, hunks: diffs.get(unit.path)?.get(unit.id) ?? (unit.kind === "edit" ? [hunk(latin1(unit.text), unit.newStart, unit.newCount)] : null) };
+      return { unit, hunks: diffOf(unit.path)?.get(unit.id) ?? (unit.kind === "edit" ? [hunk(latin1(unit.text), unit.newStart, unit.newCount)] : null) };
     }), shown = new Map<Hunk, { text: string; on: boolean }>();
     for (const path of new Set(units.map((u) => u.path))) {
       const hs = all.filter((x) => x.unit.path === path).flatMap((x) => x.hunks ?? []); if (!hs.length) continue;
       around(hs, lines(c.blob(es.get(all.find((x) => x.unit.path === path)!.unit.id)!.blob))).forEach((x, i) => shown.set(hs[i], x));
     }
     return all.map(({ unit, hunks }) => {
-      if (!hunks) return { unit, at: Math.max(1, unit.newStart), text: unit.text, lines: unit.added + unit.removed };
-      const h = hunks[0], text = hunks.map((x) => shown.get(x)!.text).join(""), mode = h ? "" : modeMove(unit.path);
+      const moved = unit.kind === "edit" ? "" : modeMove(unit.path), also = moved && `${moved}\n`;
+      if (!hunks) return { unit, at: Math.max(1, unit.newStart), text: also + unit.text, lines: unit.added + unit.removed };
+      const h = hunks[0], text = (h ? also : "") + hunks.map((x) => shown.get(x)!.text).join(""), mode = h ? "" : moved;
       return { unit, at: Math.max(1, h ? h.first + (h.count ? 1 : 0) : unit.newStart), text: utf8(text) || mode || "(this edit is the same; the code right around it changed)", lines: hunks.reduce((a, x) => a + changedLines(x.body), 0), ...(mode ? { mode: true } : h ? {} : { same: true }), ...(h && shown.get(h)!.on ? { on: true } : {}) };
     });
   };
@@ -341,10 +358,32 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
   }, text = (head: string, path: string) => at(head).text(path);
   const now = new Set([...es.values()].map((e) => e.print)), open = new Set(c.units.filter(isOpen).map((u) => u.path));
   // Edits the author took out of a file that has no unread ones left. Nothing else would show that.
-  const removed = new Map<string, Taken[]>();
+  const removed = new Map<string, Taken[]>(), vanished = new Set<string>();
+  /** Edits the author took out of a file that does have unread ones. What those show can be in another piece, or leave this out. */
+  const missing = (path: string, away: Mark[]) => {
+    const opens = c.units.filter((u) => u.path === path && isOpen(u)), diff = diffOf(path), signed = (t: string) => lines(t).filter((l) => /^[-+]/.test(l)), pool = new Map<string, number>();
+    for (const l of opens.flatMap((u) => signed(latin1(u.text)))) pool.set(l, (pool.get(l) ?? 0) + 1);
+    const span = (start: number, count: number): [number, number] => (count ? [start - 1, start - 1 + count] : [start, start]), many = (t: string | null, l: string) => lines(t ?? "").filter((x) => x === l).length;
+    for (const a of away) {
+      const p = pieces.find((x) => x.title === a.piece), mine = opens.filter((u) => p?.units.includes(u.id)); if (!p) continue;
+      const give = (t: Omit<Taken, "path">) => { removed.set(a.piece, [...(removed.get(a.piece) ?? []), { path, ...t }]); vanished.add(a.print); };
+      try {
+        const b = bases(path, a), blob = opens[0] && es.get(opens[0].id)!.blob; if (!b || isBinary(c.blob(a.blob)) || isBinary(c.blob(blob))) throw 0;
+        const h = hunksOf(save(b.was ?? ""), a.blob).find((x) => +x[3] === a.at); if (!h) throw 0;
+        const body = signed(h[6]), was = span(+h[1], +(h[2] ?? 1)), same = b.was === b.now;
+        const left = body.filter((l) => { const k = pool.get(l) ?? 0; if (k) pool.set(l, k - 1); return !k && (same || (l[0] === "+" ? many(b.now, l.slice(1)) <= many(b.was, l.slice(1)) : many(b.now, l.slice(1)) >= many(b.was, l.slice(1)))); });
+        // Where this piece has another edit in the same place now, that one replaced it and is shown.
+        if (mine.some((u) => { if (u.kind !== "edit") return true; const [x, y] = span(u.oldStart, u.oldCount); return same ? x <= was[1] && was[0] <= y : signed(latin1(u.text)).some((l) => /\w/.test(l) && body.includes(l)); })) continue;
+        const shown = new Set([...mine.flatMap((u) => diff?.get(u.id) ?? []).flatMap((x) => signed(x.body)), ...(takenBy.get(path) ?? []).filter((t) => mine.some((u) => u.id === t.id)).flatMap((t) => signed(latin1(t.text)))]);
+        const gone = left.map((l) => (l[0] === "+" ? "-" : "+") + l.slice(1)).filter((l) => !shown.has(l)).sort((x, y) => (x[0] === y[0] ? 0 : x[0] === "-" ? -1 : 1)); if (!gone.length) continue;
+        const shift = hunksOf(a.blob, blob).filter((x) => +x[1] + +(x[2] ?? 1) <= a.at).reduce((n, x) => n + +(x[4] ?? 1) - +(x[2] ?? 1), 0);
+        give({ at: Math.max(1, a.at + shift), text: utf8(gone.map((l) => (l.endsWith("\n") ? l : l + "\n")).join("")), lines: gone.length });
+      } catch { if (!mine.length) give({ at: Math.max(1, a.at), text: "(an edit that was read here isn't in the PR any more)", lines: 0 }); }
+    }
+  };
   for (const path of new Set(approvals.map((a) => a.path))) {
-    if (open.has(path)) continue;
     const mates = approvals.filter((a) => a.path === path), away = mates.filter((a) => !now.has(a.print) && a.head === mates.findLast((m) => m.piece === a.piece)!.head); if (!away.length) continue;
+    if (open.has(path)) { missing(path, away); continue; }
     const give = (at: number, t: Omit<Taken, "path">) => { const a = away.reduce((x, y) => (Math.abs(y.at - at) < Math.abs(x.at - at) ? y : x)); removed.set(a.piece, [...(removed.get(a.piece) ?? []), { path, ...t }]); };
     const last = lastRead(path), here = c.files.some((f) => f.path === path);
     try {
@@ -420,7 +459,7 @@ export function statuses(c: Change, pieces: Piece[], contents: Map<string, strin
     return a.head === last && mates.filter((m) => m.head === last && !now.has(m.print)).length > c.units.filter((u) => u.path === a.path && isOpen(u) && !!pieces[i]?.units.includes(u.id)).length;
   };
   const titles = new Set(pieces.map((p) => p.title)), sent = approvals.filter((a) => a.asks !== undefined && !now.has(a.print) && !open.has(a.path) && !titles.has(a.piece));
-  return { pieces: out, dropped: [...new Set(sent.map((a) => a.piece))].map((piece) => ({ piece, paths: [...new Set(sent.filter((a) => a.piece === piece).map((a) => a.path))] })), gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && (!open.has(a.path) || lost(a))).map((a) => a.path))] };
+  return { pieces: out, dropped: [...new Set(sent.map((a) => a.piece))].map((piece) => ({ piece, paths: [...new Set(sent.filter((a) => a.piece === piece).map((a) => a.path))] })), gone: [...new Set(approvals.filter((a) => a.asks === undefined && !now.has(a.print) && (!open.has(a.path) || vanished.has(a.print) || lost(a))).map((a) => a.path))] };
 }
 
 const count = (n: number) => `${n} line${n === 1 ? "" : "s"}`;

@@ -11,7 +11,7 @@ import { git, latin1, readable, utf8, visible, withInput } from "./git.ts";
 import { claudeFixer, fixMessage, outside, runFix, saveFix, sentBack } from "./fix.ts";
 import { adviseWith, readWith } from "./plan.ts";
 import { analyze, fetchPr, parsePr, repoFor } from "./report.ts";
-import { approve, followNames, load, save, snapshot, undo, type Review } from "./review.ts";
+import { alone, approve, followNames, load, save, snapshot, undo, type Review } from "./review.ts";
 import { readConfig } from "./risk.ts";
 import { DATA, need } from "./setup.ts";
 import { setUp } from "./github.ts";
@@ -70,10 +70,13 @@ const gh = (args: string[], input?: string) => {
 
 /** Saves what a report showed. A run can take minutes, so decisions saved since it began are kept too. */
 function remember(file: string, { c, plan, rows, approvals }: Awaited<ReturnType<typeof analyze>>, title: string, before: Review | undefined) {
-  const now = load(file)?.approvals ?? [], late = JSON.stringify(now) !== JSON.stringify(before?.approvals ?? []);
-  // Keep this version so a later push can be compared with it, even after a force-push.
-  for (const x of [c.head, c.base]) git(c.repo, ["update-ref", `refs/tranche/seen/${x}`, x]);
-  save(file, { ...snapshot(c, plan.pieces, late ? followNames(c, { head: c.head, pieces: [], approvals: now }).approvals : approvals), title, commits: rows.map((r) => r.commit) });
+  const late = alone(file, () => {
+    const now = load(file)?.approvals ?? [], late = JSON.stringify(now) !== JSON.stringify(before?.approvals ?? []);
+    // Keep this version so a later push can be compared with it, even after a force-push.
+    for (const x of [c.head, c.base]) git(c.repo, ["update-ref", `refs/tranche/seen/${x}`, x]);
+    save(file, { ...snapshot(c, plan.pieces, late ? followNames(c, { head: c.head, pieces: [], approvals: now }).approvals : approvals), title, commits: rows.map((r) => r.commit) });
+    return late;
+  });
   if (late) log("⚠️ you approved or sent back something while this was running. That's saved, but this report doesn't show it yet. Run it again to see it");
 }
 
@@ -128,7 +131,7 @@ async function watch(repo: string, minLines: number, to: Choice, deep: boolean) 
       await look(h, seen, minLines, async (n) => {
         const url = `https://github.com/${repo}/pull/${n}`, src = fetchPr(url), file = reviewFile(prKey(url)), before = load(file);
         // Someone may have started reviewing it here already.
-        const done = await analyze(src, { url, before, reuse: !!before?.approvals.length, to, read: deep ? readWith({ ...to, about: src.label }) : undefined, log });
+        const done = await analyze(src, { url, before, reuse: !!before, to, read: deep ? readWith({ ...to, about: src.label }) : undefined, log });
         remember(file, done, src.title, before);
         log(`#${n}: ${done.plan.pieces.length} pieces, shared at ${share(url)}`);
       }, log);
@@ -194,12 +197,17 @@ async function main() {
     }
     let by = "you"; try { by = execFileSync(tool("git")[0], ["config", "user.name"]).toString().trim() || by; } catch { /* no name set */ }
     if (v.fix && doing === "changes" && !v.note?.trim()) throw new Error("say what's wrong, using --note.");
+    /** Decides about the newest saved version, in case another command saved something since this one started. */
+    const change = <T,>(how: (r: Review) => { review: Review; out: T }): T => alone(file, () => {
+      const r = load(file);
+      if (!r || r.head !== saved.head || r.pieces.length !== saved.pieces.length || r.pieces.some((p, i) => p.title !== saved.pieces[i].title)) throw new Error(`the report was made again just now, so nothing was saved. Look at it first: tranche ${again}`);
+      const { review, out } = how(r); save(file, review); return out;
+    });
     if (doing === "undo") {
-      const { review, found } = undo(saved, numbers); save(file, review);
+      const found = change((r) => { const { review, found } = undo(r, numbers); return { review, out: found }; });
       return console.log(found.length ? `Took back what was decided about ${found.map((n) => `${n}. ${visible(saved.pieces[n - 1].title)}`).join("; ")}. ${found.length > 1 ? "They count" : "It counts"} as not reviewed now.` : "Nothing was decided about that yet, so there's nothing to take back.");
     }
-    const marked = approve(saved, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim() : undefined);
-    save(file, marked);
+    const marked = change((r) => { const review = approve(r, numbers, by, new Date().toISOString(), doing === "changes" ? (v.note ?? "").trim() : undefined); return { review, out: review }; });
     // The mark is for the version that was read, so say so if there's a newer one.
     let latest = ""; try { latest = link ? gh([`repos/${parsePr(link)[1]}/${parsePr(link)[2]}/pulls/${parsePr(link)[3]}`, "--jq", ".head.sha"]) : git(where, ["rev-parse", `${v.head}^{commit}`]).trim(); } catch { /* offline, or the branch is gone */ }
     if (/^[0-9a-f]{40}$/.test(latest) && latest !== saved.head) log(`⚠️ There are newer commits (${latest.slice(0, 8)}). This marks the version you split, ${saved.head.slice(0, 8)}. To see what's new: tranche ${again}`);

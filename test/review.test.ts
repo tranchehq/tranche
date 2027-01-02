@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { codeName, git } from "../src/git.ts";
 import type { Piece } from "../src/plan.ts";
-import { approve, describe, edits, followNames, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
+import { approve, describe, edits, followNames, load, outdated, regroup, snapshot, statuses, unread } from "../src/review.ts";
 import { buildStep, readChange, type Change } from "../src/units.ts";
 import { prepare } from "../src/langs.ts";
 import { change, type Files } from "./helper.ts";
@@ -280,4 +285,42 @@ test("a renamed file keeps its piece, and what was decided about it", () => {
   const old = body("a").join(""), x = put("a", 5, "x\n"), see = (base: string, head: string) => { const n = readChange(c.repo, base, head), s = now(n, followNames(n, r)); return { s, text: describe(s.all[0]).join("\n") }; };
   for (const [who, base] of [["the author", c.base], ["the base branch", put_("c.txt", old)]] as const) { const { s, text } = see(base, put_("c.txt", x)); assert.deepEqual(s.state, { "a.txt": "recheck" }, who); assert.match(text, /`a\.txt` is called `c\.txt` now/, who); assert.deepEqual(s.gone, [], who); }
   const more = see(put_("c.txt", old), put_("c.txt", x.replace("a20 = 20", "new"))); assert.equal(more.s.state["a.txt"], "changed"); assert.match(more.text, /^-a20 = 20\n\+new$/m); assert.doesNotMatch(more.text, /^\+x$/m);
+});
+
+/** Two pieces: one edit of a.txt each, the second also with g.txt. */
+const twoParts = () => {
+  const L = (at: Record<number, string> = {}) => Array.from({ length: 60 }, (_, i) => `${at[i] ?? `line ${i}`}\n`).join("");
+  const c = change({ "a.txt": L(), "g.txt": L() }, { "a.txt": L({ 5: "hello", 40: "check(user)" }), "g.txt": L({ 9: "gee" }) }), [x, y, g] = c.units.map((u) => u.id);
+  const piece = (title: string, units: string[]): Piece => ({ title, purpose: "", risk: "low", reason: "", units }), save = (a: string, mode = "100644") => { git(c.repo, ["read-tree", c.head]); git(c.repo, ["update-index", "--add", "--cacheinfo", `${mode},${git(c.repo, ["hash-object", "-w", "--stdin"], a).trim()},a.txt`]); return readChange(c.repo, c.base, git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim()); };
+  return { L, c, save, r: snapshot(c, [piece("One", [x]), piece("Two", [y, g])]), whole: snapshot(c, [piece("All", [x, y, g])]) };
+};
+
+test("an approved edit that's taken out is shown in its own piece, whatever else is in the file", () => {
+  const { L, save, r } = twoParts(), two = (s: ReturnType<typeof now>) => describe(s.all.at(-1)!).join("\n");
+  const one = now(save(L({ 5: "hello" })), approve(r, [2], "ann", "2026-01-01")); assert.deepEqual(one.state, { One: "unreviewed", Two: "changed" }); assert.match(two(one), /Taken out[\s\S]*-check\(user\)\n\+line 40/); assert.deepEqual(one.gone, ["a.txt"]);
+  const more = now(save(L({ 5: "hello", 50: "other" })), approve(r, [2], "ann", "2026-01-01")); assert.match(two(more), /\+other[\s\S]*Taken out[\s\S]*-check\(user\)/);
+  const both = now(save(L({ 5: "hello2" })), approve(r, [1, 2], "ann", "2026-01-01")); assert.deepEqual(both.state, { One: "changed", Two: "changed" }); assert.match(two(both), /-check\(user\)/);
+  const asked = now(save(L({ 5: "hello" })), approve(r, [2], "ann", "2026-01-01", "remove it")); assert.equal(asked.state.Two, "changed");
+  // Only moved, or only the lines around it changed: nothing was taken out.
+  const near = now(save(L({ 5: "hello", 38: "close", 40: "check(user)" })), approve(r, [2], "ann", "2026-01-01")); assert.doesNotMatch(two(near), /Taken out/);
+});
+
+test("a small push shows each line that was taken out, and a new mode is always said", () => {
+  const { L, save, whole } = twoParts(), ok = approve(whole, [1], "ann", "2026-01-01");
+  const s = now(save(L({ 5: "hello2" })), ok), text = describe(s.all[0]).join("\n"); assert.match(text, /-hello\n\+hello2[\s\S]*-check\(user\)/); assert.doesNotMatch(text, /A lot of what was read/);
+  const mode = describe(now(save(L({ 5: "hello", 30: "new", 40: "check(user)" }), "100755"), ok).all[0]).join("\n"); assert.match(mode, /mode changed from 100644 to 100755, so now it can be run as a program/); assert.match(mode, /\+new/);
+});
+
+test("a conflict settled in a renamed file shows everything the PR does there", () => {
+  const L = (at: Record<number, string> = {}) => Array.from({ length: 60 }, (_, i) => `${at[i] ?? `line ${i}`}\n`).join(""), c = change({ "old.txt": L() }, { "old.txt": null, "new.txt": L({ 5: "hello", 40: "limit = 10" }) });
+  const r = approve(snapshot(c, byFile(c)), [1], "ann", "2026-01-01"), tree = (p: string, s: string) => { git(c.repo, ["read-tree", "--empty"]); git(c.repo, ["update-index", "--add", "--cacheinfo", `100644,${git(c.repo, ["hash-object", "-w", "--stdin"], s).trim()},${p}`]); return git(c.repo, ["commit-tree", git(c.repo, ["write-tree"]).trim(), "-m", "x"]).trim(); };
+  const s = now(readChange(c.repo, tree("old.txt", L({ 40: "check(user)" })), tree("new.txt", L({ 5: "hello", 40: "limit = 10\nrun_as_root()" }))), r), text = describe(s.all[0]).join("\n");
+  assert.equal(s.all[0].state, "changed"); assert.match(text, /-check\(user\)\n\+limit = 10\n\+run_as_root\(\)/);
+});
+
+test("a saved review with the wrong shape says what to do, and a decision can't be lost to another", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tranche-review-")), file = join(dir, "r.json"); writeFileSync(file, "{}"); assert.throws(() => load(file), /Move or delete that file/); writeFileSync(file, "null"); assert.equal(load(file), undefined);
+  writeFileSync(file, JSON.stringify({ head: "", pieces: [], approvals: [] }));
+  const code = `import { alone, load, save } from ${JSON.stringify(new URL("../src/review.ts", import.meta.url).href)}; for (let i = 0; i < 20; i++) alone(${JSON.stringify(file)}, () => { const r = load(${JSON.stringify(file)}); r.approvals.push(i); save(${JSON.stringify(file)}, r); });`;
+  await Promise.all([1, 2, 3].map(() => promisify(execFile)(process.execPath, ["--input-type=module", "-e", code]))); assert.equal(load(file)!.approvals.length, 60);
 });
