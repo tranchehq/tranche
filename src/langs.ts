@@ -77,7 +77,7 @@ type N = { t: string; f: string | null; s: string; c: N[] };
 type Def = { name: string; owner: string; member: boolean };
 /** `via` is what the name was reached through: "" for nothing, "?" when that can't be known. */
 type Use = { name: string; via: string; path: boolean; owners: string[] };
-export type Names = { error: boolean; pkg: string; defs: Def[]; uses: Use[]; locals: Set<string>; /** Names that are local in one function, but not where another one uses them. */ free: Set<string>; imports: { name: string; from: string }[]; files: string[] };
+export type Names = { error: boolean; pkg: string; defs: Def[]; uses: Use[]; locals: Set<string>; /** Names that are local in one function, but not where another one uses them. */ free: Set<string>; imports: { name: string; from: string }[]; /** Java packages taken in whole, with `import b.*`. */ stars: string[]; files: string[] };
 
 function tree(lang: string, src: string): { root: N; error: boolean } {
   const p = parsers.get(lang);
@@ -99,7 +99,7 @@ const goName = (path: string) => { const s = path.split("/"), last = s.at(-1)!; 
 
 function read(lang: string, src: string): Names {
   const { names, rules } = LANGS[lang], isName = new Set(names), { root, error } = tree(lang, src);
-  const out: Names = { error, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], files: [] }, seen = new Set<string>();
+  const out: Names = { error, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], stars: [], files: [] }, seen = new Set<string>();
   const leaves = (n: N): N[] => (isName.has(n.t) ? [n] : n.c.flatMap(leaves));
   const pick = (n: N, f: string) => (f === "*" ? n.c : f === "0" ? n.c.slice(0, 1) : f === "1" ? n.c.slice(1).slice(-1) : n.c.filter((c) => c.f === f));
   /** What one function names and has of its own. Outside of functions, nothing is hidden. */
@@ -123,9 +123,14 @@ function read(lang: string, src: string): Names {
       if (n.t === "import_spec") { const from = strings(n)[0] ?? "", as = pick(n, "name")[0]; out.imports.push({ name: as ? as.s || "_" : goName(from), from }); return true; }
     } else if (lang === "java") {
       if (n.t === "package_declaration") out.pkg = all().join(".");
-      if (n.t === "import_declaration") { const p = all(); if (!n.c.some((c) => c.t === "asterisk")) out.imports.push({ name: p.at(-1) ?? "", from: p.slice(0, -1).join(".") }); return true; }
+      if (n.t === "import_declaration") { const p = all(); if (n.c.some((c) => c.t === "asterisk")) out.stars.push(p.join(".")); else out.imports.push({ name: p.at(-1) ?? "", from: p.slice(0, -1).join(".") }); return true; }
     } else if (lang === "php") {
       if (n.t === "namespace_definition") out.pkg = pick(n, "name").flatMap(leaves).map((l) => l.s).join(".");
+      // `new \B\Order` needs no import, so it counts as one under a name nothing else has. Without the first slash it starts at an import or this package.
+      if (n.t === "qualified_name") {
+        const p = all(), as = out.imports.find((i) => i.name === p[0]);
+        for (const from of as ? [[as.from, ...p.slice(1)]] : out.pkg ? [p, [out.pkg, ...p]] : [p]) { const f = from.join("."); if (!out.imports.some((i) => i.from === f)) out.imports.push({ name: "\\" + f, from: f }); }
+      }
       if (n.t === "namespace_use_declaration") {
         const lead = n.c.filter((c) => c.t === "namespace_name").flatMap(leaves).map((l) => l.s);
         const clause = (c: N): void => {
@@ -206,7 +211,7 @@ function read(lang: string, src: string): Names {
 
 /** Code nested too deeply to walk counts as unreadable, so it can't stop a whole review. */
 function readSafely(lang: string, src: string): Names {
-  try { return read(lang, src); } catch (e) { if (!(e instanceof RangeError)) throw e; return { error: true, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], files: [] }; }
+  try { return read(lang, src); } catch (e) { if (!(e instanceof RangeError)) throw e; return { error: true, pkg: "", defs: [], uses: [], locals: new Set(), free: new Set(), imports: [], stars: [], files: [] }; }
 }
 const cache = new Map<string, Names>();
 export function namesFor(contents: Map<string, string | null>): Map<string, Names> {
@@ -257,7 +262,7 @@ function targets(at: Index, path: string, n: Names, u: Use, owners: Set<string>)
   const lang = langOf(path)!, all = [...(at.by.get(lang + "\0" + u.name) ?? []), /* [Paid] is short for [PaidAttribute]. */ ...(lang === "cs" ? at.by.get(`cs\0${u.name}Attribute`) ?? [] : [])], here = scope(lang, path, n);
   if (!u.via) {
     if (hidden(n, u.name) || n.imports.some((i) => i.name === u.name)) return undefined;
-    return all.filter((f) => scope(lang, f.path, f.names) === here && !f.def.member || (f.def.member && !["go", "rust"].includes(lang) && u.owners.includes(f.def.owner)));
+    return all.filter((f) => (scope(lang, f.path, f.names) === here || n.stars.includes(f.names.pkg)) && !f.def.member || (f.def.member && !["go", "rust"].includes(lang) && u.owners.includes(f.def.owner)));
   }
   if (lang === "go" && !n.locals.has(u.via)) {
     const imp = n.imports.find((i) => i.name === u.via);
